@@ -1,0 +1,53 @@
+# PC 侧（从站模拟器 / 运维看板 / 自动验收）统一配置模板
+# 复制为 config.local.yaml 后按本机环境修改（config.local.yaml 已被 .gitignore 忽略）。
+# 所有工具均支持用 --port / --broker / --mqtt-port 命令行参数或 RETROFIT_* 环境变量临时覆盖。
+
+serial:
+  # Linux/WSL USB-RS485 通常为 /dev/ttyACM0（CH343）或 /dev/ttyUSB0；Windows 为 COMx
+  port: /dev/ttyACM0
+  baudrate: 9600
+  parity: N
+  stopbits: 1
+
+modbus:
+  mode: rtu          # rtu / tcp
+  unit_id: 1
+  tcp:
+    host: 0.0.0.0
+    port: 5020
+
+# 保持寄存器初值（与 firmware/src/device/profiles/profile_demo.c 保持同步）
+registers:
+  base_address: 0
+  initial_values: [235, 560, 1, 0, 0, 0, 0, 0]
+
+# 线圈初值（0x0000 = 冷却执行器：0=关，1=开）
+coils:
+  base_address: 0
+  initial_values: [0, 0, 0, 0]
+
+# 一阶热过程仿真模型参数（启用 --plant 时生效）
+plant:
+  enabled: false
+  dt_s: 0.2
+  t_amb: 24.0        # 环境温度基准（℃）
+  t_eq_off: 90.0     # 热负载存在且风机关闭时的平衡温度（℃）
+  tau_off_s: 60.0    # 升温时间常数（秒）
+  t_eq_on: 45.0      # 风机开启后的平衡温度（℃）
+  tau_on_s: 45.0     # 降温时间常数（秒）
+  noise_std: 0.05    # 传感器高斯噪声标准差（℃）
+  speed: 1.0         # 仿真倍速（仅回归测试调大）
+
+mqtt:
+  broker: 127.0.0.1
+  port: 1883
+  topic: iot/dev01/report
+  alarm_topic: iot/dev01/alarm
+  action_topic: iot/dev01/action
+  cmd_topic: iot/dev01/cmd
+
+alarm:
+  value_max: 800
+  hysteresis_off: 600
+  setpoint: 700
+  prop_band: 150

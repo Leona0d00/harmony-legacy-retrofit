@@ -1,20 +1,21 @@
-/**
- * @file    profile_template.c
- * @brief   新设备适配模板：复制本文件 -> 填点位表 -> 新建对应头文件 ->
- *          在 device_profile.c 中按宏返回（步骤见 docs/协议适配指南.md）
+/*
+ * Copyright (c) 2026 HDU IoT Application Project
+ * Licensed under the Apache License, Version 2.0 (the "License");
  */
 
 #include "profile_template.h"
+#include <stddef.h>
 
-/* TODO: 按目标设备手册填写（以下示例行仅为占位） */
 static const DevicePoint g_templatePoints[] = {
-    {"示例点位", 0x0000, 1, 0},
+    {"温度", 0x0000, 10, 800},
 };
 
 const DeviceProfile g_templateProfile = {
-    .name = "新设备（请修改）",
-    .slave = 1,
-    .poll_ms = 1000,
-    .point_num = sizeof(g_templatePoints) / sizeof(g_templatePoints[0]),
-    .points = g_templatePoints,
+    .name         = "设备模板",
+    .slave        = 1,
+    .poll_ms      = 1000,
+    .point_num    = sizeof(g_templatePoints) / sizeof(g_templatePoints[0]),
+    .points       = g_templatePoints,
+    .actuator_num = 0,
+    .actuators    = NULL,
 };

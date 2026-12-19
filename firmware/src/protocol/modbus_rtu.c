@@ -1,31 +1,27 @@
-/**
- * @file    modbus_rtu.c
- * @brief   Modbus RTU 主站实现（协议层）：UART1 收发 + 组帧 / CRC16 / 应答校验
- *          硬件：IO0=UART1_TXD、IO1=UART1_RXD（接线见 docs/初版试行手册.md）
+/*
+ * Copyright (c) 2026 HDU IoT Application Project
+ * Licensed under the Apache License, Version 2.0 (the "License");
  */
 
+/* 平台无关 Modbus RTU 主站实现：支持 FC03 批量读、FC01 读线圈、FC05 写线圈、FC06 写寄存器。 */
+
 #include "modbus_rtu.h"
-#include "app_config.h"
+#include "hal_serial.h"
 
-#include "hi_gpio.h"
-#include "hi_io.h"
-#include "hi_time.h"
-#include "hi_uart.h"
+#include <string.h>
 
+#define MODBUS_FC_READ_COILS    0x01
 #define MODBUS_FC_READ_HOLDING  0x03
-#define MODBUS_FC_EXCEPTION     0x80    /* 应答帧功能码最高位置 1 表示异常应答 */
-#define MODBUS_REQ_LEN          8       /* 从站地址 + 功能码 + 地址 + 数量 + CRC16 */
-#define MODBUS_RSP_OVERHEAD     5       /* 从站地址 + 功能码 + 字节数 + CRC16 */
+#define MODBUS_FC_WRITE_COIL    0x05
+#define MODBUS_FC_WRITE_REG     0x06
+#define MODBUS_FC_EXCEPTION     0x80
+
+#define MODBUS_REQ_LEN          8
 #define MODBUS_RSP_MAX_LEN      256
 #define MODBUS_TIMEOUT_MS       500
 #define MODBUS_RETRY_COUNT      1
 
-#define UART1_TX_PIN            HI_IO_NAME_GPIO_0
-#define UART1_TX_GPIO_FUN       HI_IO_FUNC_GPIO_0_UART1_TXD
-#define UART1_RX_PIN            HI_IO_NAME_GPIO_1
-#define UART1_RX_GPIO_FUN       HI_IO_FUNC_GPIO_1_UART1_RXD
-
-/* 计算 Modbus 报文 CRC16（多项式 0xA001，报文内低字节在前） */
+/* 计算 Modbus CRC16（多项式 0xA001，低字节在前）。 */
 static uint16_t Crc16_Modbus(const uint8_t *data, uint16_t len)
 {
     uint16_t crc = 0xFFFF;
@@ -35,8 +31,8 @@ static uint16_t Crc16_Modbus(const uint8_t *data, uint16_t len)
     for (i = 0; i < len; i++) {
         crc ^= data[i];
         for (j = 0; j < 8; j++) {
-            if (crc & 0x0001) {
-                crc = (crc >> 1) ^ 0xA001;
+            if (crc & 0x0001U) {
+                crc = (uint16_t)((crc >> 1) ^ 0xA001U);
             } else {
                 crc >>= 1;
             }
@@ -45,75 +41,76 @@ static uint16_t Crc16_Modbus(const uint8_t *data, uint16_t len)
     return crc;
 }
 
-/* 初始化 UART1 引脚复用、RS485 方向控制（可选）与串口参数 */
-static int ModbusRtu_Init(void)
+/* 接收定长应答帧，兼容分片到达场景；返回已收字节数。 */
+static int RecvExactFrame(uint8_t *buf, uint16_t expect_len)
 {
-    hi_uart_attribute attr = {0};
+    uint16_t total = 0;
+    uint32_t timeout = MODBUS_TIMEOUT_MS;
 
-    hi_gpio_init();
-
-    hi_io_set_pull(UART1_TX_PIN, HI_IO_PULL_UP);
-    hi_io_set_func(UART1_TX_PIN, UART1_TX_GPIO_FUN);
-    hi_gpio_set_dir(UART1_TX_PIN, HI_GPIO_DIR_OUT);
-
-    hi_io_set_pull(UART1_RX_PIN, HI_IO_PULL_NONE);
-    hi_io_set_func(UART1_RX_PIN, UART1_RX_GPIO_FUN);
-    hi_gpio_set_dir(UART1_RX_PIN, HI_GPIO_DIR_IN);
-
-#ifdef APP_RS485_DE_PIN
-    hi_io_set_func(APP_RS485_DE_PIN, APP_RS485_DE_GPIO_FUN);
-    hi_gpio_set_dir(APP_RS485_DE_PIN, HI_GPIO_DIR_OUT);
-    hi_gpio_set_ouput_val(APP_RS485_DE_PIN, HI_GPIO_VALUE0);
-#endif
-
-    attr.baud_rate = APP_RS485_BAUDRATE;
-    attr.data_bits = HI_UART_DATA_BIT_8;
-    attr.stop_bits = HI_UART_STOP_BIT_1;
-    attr.parity = HI_UART_PARITY_NONE;
-
-    return (hi_uart_init(HI_UART_IDX_1, &attr, NULL) == 0) ? 0 : -1;
-}
-
-/* 发送一帧；EN 高电平使能驱动器，发送完成后切回接收。
- * hi_uart_write 返回时数据可能仍在 FIFO/移位寄存器中，需按帧长与波特率
- * 等待末字节真正移出，否则提前拉低 EN 会截断帧尾。 */
-static void ModbusRtu_SendFrame(const uint8_t *frame, uint16_t len)
-{
-#ifdef APP_RS485_DE_PIN
-    uint32_t wait_us;
-#endif
-
-#ifdef APP_RS485_DE_PIN
-    hi_gpio_set_ouput_val(APP_RS485_DE_PIN, HI_GPIO_VALUE1);
-#endif
-
-    (void)hi_uart_write(HI_UART_IDX_1, frame, len);
-
-#ifdef APP_RS485_DE_PIN
-    /* 每字节按 10bit（起始位 + 8 数据位 + 停止位）估算，2ms 余量。
-     * 8 字节 @9600 约 10.3ms。 */
-    wait_us = ((uint32_t)len * 10000000U + APP_RS485_BAUDRATE - 1U) /
-              APP_RS485_BAUDRATE + 2000U;
-    hi_udelay(wait_us);
-    hi_gpio_set_ouput_val(APP_RS485_DE_PIN, HI_GPIO_VALUE0);
-#endif
-}
-
-/* 在超时窗口内读满 expect_len 字节；不足返回 -1。
- * Modbus RTU 的 3.5 字符帧间隔在 v0.1 中由读超时兜底，不单独计时 */
-static int ModbusRtu_RecvFrame(uint8_t *buf, uint16_t expect_len)
-{
-    uint16_t got = 0;
-
-    while (got < expect_len) {
-        hi_s32 n = hi_uart_read_timeout(HI_UART_IDX_1, buf + got,
-                                        expect_len - got, MODBUS_TIMEOUT_MS);
+    while (total < expect_len) {
+        int n = HalSerial_ReadTimeout(buf + total, (uint16_t)(expect_len - total), timeout);
         if (n <= 0) {
             break;
         }
-        got += (uint16_t)n;
+        total += (uint16_t)n;
+        /* 首字节到达后缩短帧内字节间隔超时。 */
+        timeout = 80;
     }
-    return (got == expect_len) ? 0 : -1;
+    return (int)total;
+}
+
+/* 发送 8 字节请求并校验应答 CRC 与站号/功能码；返回 0 成功。 */
+static int Transact(const uint8_t req[MODBUS_REQ_LEN], uint8_t *rsp, uint16_t expect_len)
+{
+    int attempt;
+
+    for (attempt = 0; attempt <= MODBUS_RETRY_COUNT; attempt++) {
+        int got;
+        uint16_t calc_crc;
+        uint16_t recv_crc;
+
+        HalSerial_FlushRx();
+        if (HalSerial_Write(req, MODBUS_REQ_LEN) < 0) {
+            continue;
+        }
+        got = RecvExactFrame(rsp, expect_len);
+        if (got != (int)expect_len) {
+            continue;
+        }
+        if (rsp[0] != req[0] || (rsp[1] & MODBUS_FC_EXCEPTION) != 0 || rsp[1] != req[1]) {
+            continue;
+        }
+        calc_crc = Crc16_Modbus(rsp, (uint16_t)(expect_len - 2U));
+        recv_crc = (uint16_t)(rsp[expect_len - 2U] | ((uint16_t)rsp[expect_len - 1U] << 8));
+        if (calc_crc == recv_crc) {
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* 组装标准 8 字节 Modbus RTU 请求帧（含 CRC16）。 */
+static void BuildReq8(uint8_t req[MODBUS_REQ_LEN], uint8_t slave, uint8_t fc,
+                      uint16_t addr, uint16_t arg)
+{
+    uint16_t crc;
+    req[0] = slave;
+    req[1] = fc;
+    req[2] = (uint8_t)((addr >> 8) & 0xFFU);
+    req[3] = (uint8_t)(addr & 0xFFU);
+    req[4] = (uint8_t)((arg >> 8) & 0xFFU);
+    req[5] = (uint8_t)(arg & 0xFFU);
+    crc = Crc16_Modbus(req, 6);
+    req[6] = (uint8_t)(crc & 0xFFU);
+    req[7] = (uint8_t)((crc >> 8) & 0xFFU);
+}
+
+static int ModbusRtu_Init(const char *port, uint32_t baudrate)
+{
+    HalSerialConfig cfg;
+    cfg.port = port;
+    cfg.baudrate = baudrate;
+    return HalSerial_Init(&cfg);
 }
 
 static int ModbusRtu_ReadRegs(uint8_t slave, uint16_t addr, uint16_t *buf, uint16_t len)
@@ -121,55 +118,69 @@ static int ModbusRtu_ReadRegs(uint8_t slave, uint16_t addr, uint16_t *buf, uint1
     uint8_t req[MODBUS_REQ_LEN];
     uint8_t rsp[MODBUS_RSP_MAX_LEN];
     uint16_t expect_len;
-    uint16_t crc;
     uint16_t i;
-    int attempt;
 
-    if (buf == NULL || len == 0 ||
-        len > (MODBUS_RSP_MAX_LEN - MODBUS_RSP_OVERHEAD) / 2) {
+    if (buf == NULL || len == 0 || len > 120) {
         return -1;
     }
-    expect_len = MODBUS_RSP_OVERHEAD + 2 * len;
-
-    /* 组请求帧：从站地址 + 0x03 + 起始地址 + 寄存器数 + CRC16 */
-    req[0] = slave;
-    req[1] = MODBUS_FC_READ_HOLDING;
-    req[2] = (uint8_t)(addr >> 8);
-    req[3] = (uint8_t)(addr & 0xFF);
-    req[4] = (uint8_t)(len >> 8);
-    req[5] = (uint8_t)(len & 0xFF);
-    crc = Crc16_Modbus(req, 6);
-    req[6] = (uint8_t)(crc & 0xFF);
-    req[7] = (uint8_t)(crc >> 8);
-
-    for (attempt = 0; attempt <= MODBUS_RETRY_COUNT; attempt++) {
-        ModbusRtu_SendFrame(req, MODBUS_REQ_LEN);
-
-        if (ModbusRtu_RecvFrame(rsp, expect_len) != 0) {
-            continue;
-        }
-        /* 异常应答说明从站明确拒绝本次请求，重试无意义 */
-        if (rsp[1] == (MODBUS_FC_READ_HOLDING | MODBUS_FC_EXCEPTION)) {
-            return -1;
-        }
-        if (rsp[1] != MODBUS_FC_READ_HOLDING || rsp[2] != 2 * (uint8_t)len) {
-            continue;
-        }
-        crc = Crc16_Modbus(rsp, expect_len - 2);
-        if (rsp[expect_len - 2] != (uint8_t)(crc & 0xFF) ||
-            rsp[expect_len - 1] != (uint8_t)(crc >> 8)) {
-            continue;
-        }
-        for (i = 0; i < len; i++) {
-            buf[i] = (uint16_t)(((uint16_t)rsp[3 + 2 * i] << 8) | rsp[4 + 2 * i]);
-        }
-        return 0;
+    expect_len = (uint16_t)(5U + len * 2U);
+    BuildReq8(req, slave, MODBUS_FC_READ_HOLDING, addr, len);
+    if (Transact(req, rsp, expect_len) != 0 || rsp[2] != (uint8_t)(len * 2U)) {
+        return -1;
     }
-    return -1;
+    for (i = 0; i < len; i++) {
+        buf[i] = (uint16_t)(((uint16_t)rsp[3U + i * 2U] << 8) | rsp[4U + i * 2U]);
+    }
+    return 0;
+}
+
+static int ModbusRtu_ReadCoil(uint8_t slave, uint16_t addr, uint8_t *on)
+{
+    uint8_t req[MODBUS_REQ_LEN];
+    uint8_t rsp[8];
+
+    if (on == NULL) {
+        return -1;
+    }
+    BuildReq8(req, slave, MODBUS_FC_READ_COILS, addr, 1);
+    if (Transact(req, rsp, 6) != 0 || rsp[2] != 1) {
+        return -1;
+    }
+    *on = (uint8_t)(rsp[3] & 0x01U);
+    return 0;
+}
+
+static int ModbusRtu_WriteCoil(uint8_t slave, uint16_t addr, uint8_t on)
+{
+    uint8_t req[MODBUS_REQ_LEN];
+    uint8_t rsp[MODBUS_REQ_LEN];
+    uint16_t val = on ? 0xFF00U : 0x0000U;
+
+    BuildReq8(req, slave, MODBUS_FC_WRITE_COIL, addr, val);
+    if (Transact(req, rsp, MODBUS_REQ_LEN) != 0) {
+        return -1;
+    }
+    /* FC05 标准应答为请求的精确回显。 */
+    return (memcmp(req, rsp, 6) == 0) ? 0 : -1;
+}
+
+static int ModbusRtu_WriteReg(uint8_t slave, uint16_t addr, uint16_t val)
+{
+    uint8_t req[MODBUS_REQ_LEN];
+    uint8_t rsp[MODBUS_REQ_LEN];
+
+    BuildReq8(req, slave, MODBUS_FC_WRITE_REG, addr, val);
+    if (Transact(req, rsp, MODBUS_REQ_LEN) != 0) {
+        return -1;
+    }
+    return (memcmp(req, rsp, 6) == 0) ? 0 : -1;
 }
 
 const ProtocolOps g_modbusRtuOps = {
-    .name = "modbus-rtu",
-    .init = ModbusRtu_Init,
-    .read_regs = ModbusRtu_ReadRegs,
+    .name       = "modbus-rtu",
+    .init       = ModbusRtu_Init,
+    .read_regs  = ModbusRtu_ReadRegs,
+    .read_coil  = ModbusRtu_ReadCoil,
+    .write_coil = ModbusRtu_WriteCoil,
+    .write_reg  = ModbusRtu_WriteReg,
 };

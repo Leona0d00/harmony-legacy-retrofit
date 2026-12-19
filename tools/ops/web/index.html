@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>存量设备鸿蒙改造模组 · 运维与闭环控制看板</title>
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --border: #334155;
+    --text: #e2e8f0; --muted: #94a3b8;
+    --ok: #22c55e; --warn: #f59e0b; --err: #ef4444; --cool: #38bdf8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, sans-serif; padding: 14px; }
+  .topbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+            background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 16px; margin-bottom: 12px; }
+  .title { font-size: 16px; font-weight: 700; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
+  .chip { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: #0b1220; }
+  .chip.ok { border-color: var(--ok); color: var(--ok); }
+  .chip.err { border-color: var(--err); color: var(--err); }
+  .chip.warn { border-color: var(--warn); color: var(--warn); }
+  .chip.cool { border-color: var(--cool); color: var(--cool); }
+  .grid { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
+  @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+  .card h3 { font-size: 13px; color: var(--muted); margin-bottom: 10px; text-transform: uppercase; letter-spacing: .5px; }
+  .hero { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
+  .hero-val { font-size: 42px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .sub-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .mini { background: #0b1220; border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .mini .lbl { font-size: 12px; color: var(--muted); }
+  .mini .val { font-size: 22px; font-weight: 700; margin-top: 4px; }
+  .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  button { background: #0b1220; color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+           padding: 6px 12px; font-size: 13px; cursor: pointer; }
+  button:hover { border-color: var(--cool); color: var(--cool); }
+  button.danger:hover { border-color: var(--err); color: var(--err); }
+  .events { max-height: 240px; overflow-y: auto; font-size: 12px; font-family: ui-monospace, monospace; }
+  .ev { padding: 5px 8px; border-bottom: 1px solid #1e293b; display: flex; gap: 8px; }
+  .ev .t { color: var(--muted); flex-shrink: 0; }
+  .ev.bad { color: #fca5a5; }
+  .ev.good { color: #86efac; }
+  svg { width: 100%; height: 240px; background: #0b1220; border-radius: 8px; border: 1px solid var(--border); }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="title">存量设备鸿蒙改造模组 · 感知—决策—执行闭环看板</div>
+    <div class="chips">
+      <span id="c-mqtt" class="chip">MQTT: --</span>
+      <span id="c-dev" class="chip">设备: --</span>
+      <span id="c-mode" class="chip">模式: --</span>
+      <span id="c-state" class="chip">状态机: --</span>
+      <span id="c-alarm" class="chip">正常</span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div>
+      <div class="card">
+        <h3>实时温度与闭环控制曲线（告警线 80.0℃ / 比例设定线 70.0℃ / 回差关断线 60.0℃）</h3>
+        <div class="hero">
+          <div><span id="v-temp" class="hero-val">--.-</span> <span style="font-size:20px;color:var(--muted)">℃</span></div>
+          <div style="font-size:13px;color:var(--muted)">冷却底色 = 线圈 ON · 实测点位来自 MQTT</div>
+        </div>
+        <svg id="chart" viewBox="0 0 700 240"></svg>
+      </div>
+
+      <div class="card">
+        <h3>设备采集点位与运行模式控制</h3>
+        <div class="sub-cards">
+          <div class="mini"><div class="lbl">湿度</div><div id="v-hum" class="val">--</div></div>
+          <div class="mini"><div class="lbl">设备状态字</div><div id="v-sta" class="val">--</div></div>
+          <div class="mini"><div class="lbl">节点 IP / 心跳</div><div id="v-ip" class="val" style="font-size:15px">--</div></div>
+        </div>
+        <div class="btn-row" style="margin-top:12px">
+          <button onclick="sendCmd({cmd:'mode',value:'readonly'})">只读模式 (readonly)</button>
+          <button onclick="sendCmd({cmd:'mode',value:'auto'})">两位式回差 (auto · 20℃)</button>
+          <button onclick="sendCmd({cmd:'mode',value:'prop'})">比例调速恒温 (prop)</button>
+          <button onclick="sendCmd({cmd:'mode',value:'manual'})">手动模式 (manual)</button>
+          <button onclick="sendCmd({cmd:'reset_lockout'})">解除锁定 (reset)</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>SIL 仿真场景与故障注入（经 MQTT 驱动从站热模型）</h3>
+        <div class="btn-row">
+          <button onclick="sendSim({action:'heat',temp:78})">注入热负载（从 78℃ 升温）</button>
+          <button onclick="sendSim({action:'cool_load_off'})">撤除外部热负载</button>
+          <button class="danger" onclick="sendSim({action:'stuck',enabled:true,value:false})">注入：继电器粘连 (LOCKOUT)</button>
+          <button class="danger" onclick="sendSim({action:'freeze',enabled:true})">注入：传感器卡死</button>
+          <button onclick="sendSim({action:'speed',value:4})">仿真 4x 倍速</button>
+          <button onclick="sendSim({action:'speed',value:1})">仿真 1x 实速</button>
+          <button onclick="sendSim({action:'reset'})">重置仿真与故障</button>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <h3>执行器（冷却风机 · 线圈 0x0000 / 功率寄存器 0x0003）</h3>
+        <div class="hero" style="margin-bottom:6px">
+          <div id="v-coil" class="hero-val" style="font-size:28px">OFF</div>
+          <div id="v-rb" class="chip">回读: --</div>
+        </div>
+        <div style="margin:8px 0 10px 0">
+          <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">
+            <span style="color:var(--muted)">实时输出功率</span>
+            <strong id="v-pwr" style="color:var(--cool)">0%</strong>
+          </div>
+          <div style="width:100%;height:10px;background:#0b1220;border:1px solid var(--border);border-radius:999px;overflow:hidden">
+            <div id="v-pwr-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#38bdf8,#22c55e);transition:width .25s"></div>
+          </div>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:8px">最近触发原因：<span id="v-reason">--</span></div>
+        <div class="btn-row">
+          <button onclick="sendCmd({cmd:'actuator',value:1})">手动开 (100%)</button>
+          <button onclick="sendCmd({cmd:'actuator',value:0})">手动关 (0%)</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>执行器功率控制逻辑说明</h3>
+        <div style="font-size:12px;line-height:1.65;color:var(--muted)">
+          <div><strong style="color:var(--text)">1. 两位式回差模式 (auto · 20℃ 窗口)</strong>：温度 ≥ 80.0℃ 满功率开启（100%），降温至 ≤ 60.0℃ 关断（0%），减少继电器频繁启停。</div>
+          <div style="margin-top:6px"><strong style="color:var(--text)">2. 比例调速恒温模式 (prop)</strong>：风机输出功率与超温差值成正比，将温度平稳维持在目标区间：</div>
+          <div style="margin-top:4px;padding:6px 8px;background:#0b1220;border:1px solid var(--border);border-radius:6px;font-family:ui-monospace,monospace;color:#e2e8f0">
+            P = clamp( max(0, T - 70.0℃) / 15.0℃ × 100%, 0%, 100% )
+          </div>
+          <div style="margin-top:4px">温差 ≤ 0℃ 时输出 0%；每超温 1.5℃ 功率增加 10%，超温 ≥ 15℃（85℃）满载 100%。</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>控制质量指标</h3>
+        <div class="metrics">
+          <div class="mini"><div class="lbl">恢复时间</div><div id="m-rec" class="val">--</div></div>
+          <div class="mini"><div class="lbl">下探过冲</div><div id="m-und" class="val">--</div></div>
+          <div class="mini"><div class="lbl">动作次数</div><div id="m-cnt" class="val">0</div></div>
+          <div class="mini"><div class="lbl">Broker</div><div id="m-brk" class="val" style="font-size:13px">--</div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>闭环审计时间线（告警 → 写线圈 → 回读 → 恢复）</h3>
+        <div id="events" class="events"><div class="ev"><span class="t">--:--:--</span><span>等待设备事件...</span></div></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+async function sendCmd(obj) {
+  await fetch('/api/cmd', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(obj)});
+}
+async function sendSim(obj) {
+  await fetch('/api/sim', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(obj)});
+}
+function drawChart(history, alarmMax, hystOff) {
+  const svg = document.getElementById('chart');
+  const W = 700, H = 240, padL = 42, padR = 12, padT = 14, padB = 22;
+  const minT = 15, maxT = 100;
+  const yOf = t => padT + (H - padT - padB) * (1 - (Math.max(minT, Math.min(maxT, t)) - minT) / (maxT - minT));
+  let out = '';
+  [20, 40, 60, 70, 80, 95].forEach(v => {
+    const y = yOf(v);
+    const col = v === 80 ? '#ef4444' : (v === 70 ? '#f59e0b' : (v === 60 ? '#38bdf8' : '#1e293b'));
+    const dash = (v === 80 || v === 70 || v === 60) ? 'stroke-dasharray="5,4"' : '';
+    out += `<line x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}" stroke="${col}" ${dash} stroke-width="1"/>`;
+    out += `<text x="4" y="${y+4}" fill="#94a3b8" font-size="11">${v}℃</text>`;
+  });
+  if (history.length > 1) {
+    const n = history.length;
+    const xOf = i => padL + (W - padL - padR) * (i / Math.max(1, n - 1));
+    for (let i = 1; i < n; i++) {
+      if (history[i].coil) {
+        const x1 = xOf(i - 1), x2 = xOf(i);
+        out += `<rect x="${x1}" y="${padT}" width="${Math.max(1, x2 - x1)}" height="${H - padT - padB}" fill="rgba(56,189,248,0.14)"/>`;
+      }
+    }
+    const pts = history.map((p, i) => `${xOf(i).toFixed(1)},${yOf(p.temp).toFixed(1)}`).join(' ');
+    out += `<polyline fill="none" stroke="#f8fafc" stroke-width="2.2" points="${pts}"/>`;
+    const last = history[n - 1];
+    out += `<circle cx="${xOf(n-1)}" cy="${yOf(last.temp)}" r="4" fill="${last.alarm ? '#ef4444' : '#22c55e'}"/>`;
+  }
+  svg.innerHTML = out;
+}
+function render(data) {
+  const s = data.state;
+  const cm = document.getElementById('c-mqtt');
+  cm.textContent = s.mqtt_connected ? 'MQTT: 已连接' : 'MQTT: 未连接';
+  cm.className = 'chip ' + (s.mqtt_connected ? 'ok' : 'err');
+
+  const cd = document.getElementById('c-dev');
+  cd.textContent = `${s.device} · ${s.online ? '在线' : '离线'}`;
+  cd.className = 'chip ' + (s.online ? 'ok' : 'warn');
+
+  document.getElementById('c-mode').textContent = `模式: ${s.mode}`;
+  const cs = document.getElementById('c-state');
+  cs.textContent = `状态机: ${s.ctrl_state}`;
+  cs.className = 'chip ' + (s.ctrl_state === 'LOCKOUT' ? 'err' : (s.ctrl_state === 'ACTIVE' ? 'cool' : 'ok'));
+
+  const ca = document.getElementById('c-alarm');
+  ca.textContent = s.alarm_active ? '告警: 温度越限' : '正常';
+  ca.className = 'chip ' + (s.alarm_active ? 'err' : 'ok');
+
+  document.getElementById('v-temp').textContent = s.points['温度'] !== null ? Number(s.points['温度']).toFixed(1) : '--.-';
+  document.getElementById('v-hum').textContent = s.points['湿度'] !== null ? Number(s.points['湿度']).toFixed(1) + ' %RH' : '--';
+  document.getElementById('v-sta').textContent = s.points['状态'] !== null ? s.points['状态'] : '--';
+  document.getElementById('v-ip').textContent = `${s.ip} (${s.uptime}s)`;
+
+  const pwr = Number(s.power_pct || 0);
+  const vc = document.getElementById('v-coil');
+  vc.textContent = s.coil_on ? `ON（${pwr}%）` : 'OFF（待机）';
+  vc.style.color = s.coil_on ? 'var(--cool)' : 'var(--muted)';
+  document.getElementById('v-pwr').textContent = `${pwr}%`;
+  document.getElementById('v-pwr-bar').style.width = `${Math.max(0, Math.min(100, pwr))}%`;
+
+  const rb = document.getElementById('v-rb');
+  rb.textContent = s.metrics.last_readback_ok === null ? '回读: --' : (s.metrics.last_readback_ok ? '回读: 一致 ✓' : '回读: 异常 ✗');
+  rb.className = 'chip ' + (s.metrics.last_readback_ok === false ? 'err' : (s.metrics.last_readback_ok ? 'ok' : ''));
+  document.getElementById('v-reason').textContent = s.metrics.last_action_reason;
+
+  document.getElementById('m-rec').textContent = s.metrics.last_recovery_s !== null ? s.metrics.last_recovery_s + ' s' : '--';
+  document.getElementById('m-und').textContent = s.metrics.undershoot_c !== null ? s.metrics.undershoot_c + ' ℃' : '--';
+  document.getElementById('m-cnt').textContent = s.metrics.action_count;
+  document.getElementById('m-brk').textContent = s.broker;
+
+  drawChart(data.history || [], s.alarm_max, s.hysteresis_off);
+  const evBox = document.getElementById('events');
+  if (data.events && data.events.length) {
+    evBox.innerHTML = data.events.map(e => `<div class="ev ${e.ok ? 'good' : 'bad'}"><span class="t">${e.ts}</span><span>${e.text}</span></div>`).join('');
+  }
+}
+const es = new EventSource('/events');
+es.addEventListener('state', e => render(JSON.parse(e.data)));
+</script>
+</body>
+</html>

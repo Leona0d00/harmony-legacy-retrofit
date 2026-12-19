@@ -2,3 +2,11 @@
 .venv/
 __pycache__/
 *.pyc
+
+# 本地环境配置（含本机串口、热点密码与局域网 IP，不入 git）
+tools/config.local.yaml
+firmware/include/app_config.local.h
+
+# Linux 原生固件构建产物与运行时审计日志
+firmware/build-linux/
+logs/

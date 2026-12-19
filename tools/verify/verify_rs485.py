@@ -200,7 +200,7 @@ def main():
         finally:
             probe.close()
 
-    print("[PASS] 全流程完成；从站、MQTT 订阅和 COM11 均已释放。", flush=True)
+    print("[PASS] 全流程完成；从站、MQTT 订阅和串口 {} 均已释放。".format(serial_config["port"]), flush=True)
     return 0
 
 

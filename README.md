@@ -12,7 +12,7 @@
                                                                                               |
   +-------------------------------------------------------------------------------------------+
   |  边缘改造节点（同一套 C99 核心：app_core + control.c + modbus_rtu.c + device_profile）
-  |    ├── Hi3861 后端 (hal/hi3861): UART1 + MAX3485 DE(IO8) + 2.4GHz Wi-Fi / MQTT
+  |    ├── Hi3861 后端 (hal/hi3861): UART1 + MAX3485(IO8) + 本地热敏(ADC5/IO7) + AT Shell(UART0) + Wi-Fi/MQTT
   |    └── Linux 后端  (hal/posix) : termios(/dev/ttyACM* 或 socat 虚拟串口) + POSIX TCP MQTT
   +-------------------------------------------------------------------------------------------+
                                               |
@@ -27,6 +27,7 @@
 - **默认只读安全边界**：固件默认 `APP_CONTROL_ENABLE=0`（`readonly` 模式），演示或验收时按需开启 `auto` / `manual` 模式，不擅自改动现场原控制回路。
 - **跨平台双后端（Hi3861 + Linux POSIX）**：业务、协议与控制逻辑零平台依赖；Linux 后端零外部 C 库依赖，`make` 一秒编译即可在任意 Linux 主机上跑通完整 C 固件闭环。
 - **本地 Web 运维看板**：基于 Python 标准库 `ThreadingHTTPServer` + SSE + 单页零构建前端（无外网 CDN 依赖），支持实时曲线、执行器状态、审计回放与热模型故障注入。
+- **双数据源共存与内置串口 AT Shell**：支持 RS485/Modbus 与本地热敏传感器（普中 CN18，`ADC5 + IO7`）自动识别与看板一键切换（热敏模式下执行器自动架空，原有仿真闭环 100% 保留）；同时内置轻量 `UART0` AT Shell（`AT+SHHELP` / `AT+STATUS` / `AT+READ` / `AT+SRC` / `AT+CAL`），断网也可直连 COM 口调试。
 - **一键自动化闭环验收**：`verify_closed_loop.py` 一条命令验证正常采集、越限自动开启、热模型降温迟滞关断与继电器粘连 `LOCKOUT` 保护。
 
 ## 3 分钟快速体验（Linux / WSL 零硬件原生闭环）

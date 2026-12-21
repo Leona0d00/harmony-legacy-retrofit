@@ -56,7 +56,17 @@ class DashboardStore:
             "ctrl_state": "IDLE",
             "coil_on": 0,
             "power_pct": 0,
-            "points": {"温度": None, "湿度": None, "状态": None},
+            "source_policy": "auto",
+            "active_source": "rs485",
+            "actuator_bypassed": False,
+            "points": {
+                "温度": None,
+                "湿度": None,
+                "状态": None,
+                "therm_adc": None,
+                "therm_mv": None,
+                "therm_do": None,
+            },
             "alarm_active": False,
             "alarm_max": alarm_cfg.get("value_max", 800) / 10.0,
             "hysteresis_off": alarm_cfg.get("hysteresis_off", 600) / 10.0,
@@ -111,6 +121,16 @@ class DashboardStore:
                 self.state["coil_on"] = int(payload_dict["coil"])
             if "power" in payload_dict:
                 self.state["power_pct"] = int(payload_dict["power"])
+            if "source_policy" in payload_dict:
+                self.state["source_policy"] = payload_dict["source_policy"]
+            if "active_source" in payload_dict:
+                self.state["active_source"] = payload_dict["active_source"]
+                self.state["actuator_bypassed"] = (payload_dict["active_source"] == "thermistor")
+            if "actuator_bypassed" in payload_dict:
+                self.state["actuator_bypassed"] = bool(payload_dict["actuator_bypassed"])
+            if "source" in payload_dict:
+                self.state["active_source"] = payload_dict["source"]
+                self.state["actuator_bypassed"] = (payload_dict["source"] == "thermistor")
 
             if "point" in payload_dict:
                 pname = payload_dict["point"]

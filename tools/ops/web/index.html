@@ -51,6 +51,7 @@
     <div class="chips">
       <span id="c-mqtt" class="chip">MQTT: --</span>
       <span id="c-dev" class="chip">设备: --</span>
+      <span id="c-src" class="chip">数据源: --</span>
       <span id="c-mode" class="chip">模式: --</span>
       <span id="c-state" class="chip">状态机: --</span>
       <span id="c-alarm" class="chip">正常</span>
@@ -60,7 +61,7 @@
   <div class="grid">
     <div>
       <div class="card">
-        <h3>实时温度与闭环控制曲线（告警线 80.0℃ / 比例设定线 70.0℃ / 回差关断线 60.0℃）</h3>
+        <h3 id="chart-title">实时温度与闭环控制曲线（告警线 80.0℃ / 比例设定线 70.0℃ / 回差关断线 60.0℃）</h3>
         <div class="hero">
           <div><span id="v-temp" class="hero-val">--.-</span> <span style="font-size:20px;color:var(--muted)">℃</span></div>
           <div style="font-size:13px;color:var(--muted)">冷却底色 = 线圈 ON · 实测点位来自 MQTT</div>
@@ -75,7 +76,18 @@
           <div class="mini"><div class="lbl">设备状态字</div><div id="v-sta" class="val">--</div></div>
           <div class="mini"><div class="lbl">节点 IP / 心跳</div><div id="v-ip" class="val" style="font-size:15px">--</div></div>
         </div>
+        <div id="therm-row" class="sub-cards" style="margin-top:10px;display:none">
+          <div class="mini"><div class="lbl">热敏 ADC5 (IO11)</div><div id="v-tadc" class="val" style="font-size:18px">--</div></div>
+          <div class="mini"><div class="lbl">模拟分压电压</div><div id="v-tmv" class="val" style="font-size:18px">--</div></div>
+          <div class="mini"><div class="lbl">硬件比较器 DO (IO7)</div><div id="v-tdo" class="val" style="font-size:18px">--</div></div>
+        </div>
         <div class="btn-row" style="margin-top:12px">
+          <span style="font-size:12px;color:var(--muted);align-self:center;margin-right:4px">数据源切换：</span>
+          <button onclick="sendCmd({cmd:'source',value:'auto'})">自动识别 (auto)</button>
+          <button onclick="sendCmd({cmd:'source',value:'rs485'})">RS485 总线/仿真</button>
+          <button onclick="sendCmd({cmd:'source',value:'thermistor'})">本地热敏 (CN18)</button>
+        </div>
+        <div class="btn-row" style="margin-top:8px">
           <button onclick="sendCmd({cmd:'mode',value:'readonly'})">只读模式 (readonly)</button>
           <button onclick="sendCmd({cmd:'mode',value:'auto'})">两位式回差 (auto · 20℃)</button>
           <button onclick="sendCmd({cmd:'mode',value:'prop'})">比例调速恒温 (prop)</button>
@@ -157,16 +169,22 @@ async function sendCmd(obj) {
 async function sendSim(obj) {
   await fetch('/api/sim', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(obj)});
 }
-function drawChart(history, alarmMax, hystOff) {
+function drawChart(history, alarmMax, hystOff, isTherm) {
   const svg = document.getElementById('chart');
   const W = 700, H = 240, padL = 42, padR = 12, padT = 14, padB = 22;
-  const minT = 15, maxT = 100;
+  const minT = isTherm ? 15 : 15;
+  const maxT = isTherm ? 50 : 100;
+  const ticks = isTherm ? [15, 20, 25, 32, 40, 50] : [20, 40, 60, 70, 80, 95];
   const yOf = t => padT + (H - padT - padB) * (1 - (Math.max(minT, Math.min(maxT, t)) - minT) / (maxT - minT));
   let out = '';
-  [20, 40, 60, 70, 80, 95].forEach(v => {
+  ticks.forEach(v => {
     const y = yOf(v);
-    const col = v === 80 ? '#ef4444' : (v === 70 ? '#f59e0b' : (v === 60 ? '#38bdf8' : '#1e293b'));
-    const dash = (v === 80 || v === 70 || v === 60) ? 'stroke-dasharray="5,4"' : '';
+    const col = isTherm
+      ? (v === 32 ? '#ef4444' : '#1e293b')
+      : (v === 80 ? '#ef4444' : (v === 70 ? '#f59e0b' : (v === 60 ? '#38bdf8' : '#1e293b')));
+    const dash = isTherm
+      ? (v === 32 ? 'stroke-dasharray="5,4"' : '')
+      : ((v === 80 || v === 70 || v === 60) ? 'stroke-dasharray="5,4"' : '');
     out += `<line x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}" stroke="${col}" ${dash} stroke-width="1"/>`;
     out += `<text x="4" y="${y+4}" fill="#94a3b8" font-size="11">${v}℃</text>`;
   });
@@ -196,6 +214,23 @@ function render(data) {
   cd.textContent = `${s.device} · ${s.online ? '在线' : '离线'}`;
   cd.className = 'chip ' + (s.online ? 'ok' : 'warn');
 
+  const isTherm = s.active_source === 'thermistor';
+  const csrc = document.getElementById('c-src');
+  csrc.textContent = isTherm
+    ? `数据源: 本地热敏 (${s.source_policy})`
+    : `数据源: RS485 (${s.source_policy})`;
+  csrc.className = 'chip ' + (isTherm ? 'cool' : 'ok');
+
+  document.getElementById('chart-title').textContent = isTherm
+    ? '实时温度曲线（本地热敏 CN18 · 告警线 32.0℃ · 执行器已架空）'
+    : '实时温度与闭环控制曲线（告警线 80.0℃ / 比例设定线 70.0℃ / 回差关断线 60.0℃）';
+
+  const tRow = document.getElementById('therm-row');
+  tRow.style.display = (isTherm || s.points['therm_adc'] !== null) ? 'grid' : 'none';
+  document.getElementById('v-tadc').textContent = s.points['therm_adc'] !== null ? s.points['therm_adc'] : '--';
+  document.getElementById('v-tmv').textContent = s.points['therm_mv'] !== null ? s.points['therm_mv'] + ' mV' : '--';
+  document.getElementById('v-tdo').textContent = s.points['therm_do'] !== null ? (s.points['therm_do'] ? 'HIGH (1)' : 'LOW (0)') : '--';
+
   document.getElementById('c-mode').textContent = `模式: ${s.mode}`;
   const cs = document.getElementById('c-state');
   cs.textContent = `状态机: ${s.ctrl_state}`;
@@ -210,10 +245,15 @@ function render(data) {
   document.getElementById('v-sta').textContent = s.points['状态'] !== null ? s.points['状态'] : '--';
   document.getElementById('v-ip').textContent = `${s.ip} (${s.uptime}s)`;
 
-  const pwr = Number(s.power_pct || 0);
+  const pwr = s.actuator_bypassed ? 0 : Number(s.power_pct || 0);
   const vc = document.getElementById('v-coil');
-  vc.textContent = s.coil_on ? `ON（${pwr}%）` : 'OFF（待机）';
-  vc.style.color = s.coil_on ? 'var(--cool)' : 'var(--muted)';
+  if (s.actuator_bypassed) {
+    vc.textContent = '已架空（待接实体电机）';
+    vc.style.color = 'var(--warn)';
+  } else {
+    vc.textContent = s.coil_on ? `ON（${pwr}%）` : 'OFF（待机）';
+    vc.style.color = s.coil_on ? 'var(--cool)' : 'var(--muted)';
+  }
   document.getElementById('v-pwr').textContent = `${pwr}%`;
   document.getElementById('v-pwr-bar').style.width = `${Math.max(0, Math.min(100, pwr))}%`;
 
@@ -227,7 +267,7 @@ function render(data) {
   document.getElementById('m-cnt').textContent = s.metrics.action_count;
   document.getElementById('m-brk').textContent = s.broker;
 
-  drawChart(data.history || [], s.alarm_max, s.hysteresis_off);
+  drawChart(data.history || [], s.alarm_max, s.hysteresis_off, isTherm);
   const evBox = document.getElementById('events');
   if (data.events && data.events.length) {
     evBox.innerHTML = data.events.map(e => `<div class="ev ${e.ok ? 'good' : 'bad'}"><span class="t">${e.ts}</span><span>${e.text}</span></div>`).join('');

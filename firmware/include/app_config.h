@@ -35,6 +35,48 @@
 #endif
 #endif
 
+/* 本地热敏传感器模块（普中 CN18）引脚与校准参数：AO=GPIO11(ADC5), DO=GPIO7 */
+#ifdef __LITEOS_M__
+#ifndef APP_THERM_AO_PIN
+#define APP_THERM_AO_PIN            HI_IO_NAME_GPIO_11
+#define APP_THERM_ADC_CHANNEL       HI_ADC_CHANNEL_5
+#endif
+#ifndef APP_THERM_DO_PIN
+#define APP_THERM_DO_PIN            HI_IO_NAME_GPIO_7
+#define APP_THERM_DO_GPIO_FUN       HI_IO_FUNC_GPIO_7_GPIO
+#endif
+#endif
+
+/* 热敏模块在位检测 ADC 有效区间与 3.3V 满轨基准（由实板实测标定） */
+#ifndef APP_THERM_VALID_MIN_ADC
+#define APP_THERM_VALID_MIN_ADC     50
+#endif
+#ifndef APP_THERM_VALID_MAX_ADC
+#define APP_THERM_VALID_MAX_ADC     2165
+#endif
+#ifndef APP_THERM_FULL_3V3_ADC
+#define APP_THERM_FULL_3V3_ADC      2172
+#endif
+
+/* 热敏两点校准参数（室温 20.0℃ 对应 2063；手指升温 33.0℃ 对应 1788，单位 0.1℃） */
+#ifndef APP_THERM_CAL_ADC_LOW
+#define APP_THERM_CAL_ADC_LOW       2063
+#endif
+#ifndef APP_THERM_CAL_TEMP_LOW_X10
+#define APP_THERM_CAL_TEMP_LOW_X10  200
+#endif
+#ifndef APP_THERM_CAL_ADC_HIGH
+#define APP_THERM_CAL_ADC_HIGH      1788
+#endif
+#ifndef APP_THERM_CAL_TEMP_HIGH_X10
+#define APP_THERM_CAL_TEMP_HIGH_X10 330
+#endif
+
+/* 热敏模式温度告警阈值（0.1℃ 单位，默认 32.0℃，便于桌面热源演示） */
+#ifndef APP_THERM_ALARM_MAX_X10
+#define APP_THERM_ALARM_MAX_X10     320
+#endif
+
 /* Wi-Fi 默认占位（请复制到 app_config.local.h 填写实际 2.4GHz 热点） */
 #ifndef APP_WIFI_SSID
 #define APP_WIFI_SSID           "YOUR_2_4G_WIFI_SSID"
@@ -80,6 +122,11 @@
 /* 周期心跳（秒）：供运维系统判定在线与 MQTT 保活；0 表示关闭 */
 #ifndef APP_HEARTBEAT_S
 #define APP_HEARTBEAT_S         15
+#endif
+
+/* COM 口轻量 AT 命令交互 Shell 开关（仅 Hi3861 生效）：1 启用，0 关闭 */
+#ifndef APP_AT_SHELL_ENABLE
+#define APP_AT_SHELL_ENABLE     1
 #endif
 
 #endif

@@ -15,7 +15,9 @@ SRCS := src/app_core.c \
         src/protocol/modbus_rtu.c \
         src/hal/posix/hal_serial_posix.c \
         src/hal/posix/hal_time_posix.c \
-        src/hal/posix/hal_net_posix.c
+        src/hal/posix/hal_net_posix.c \
+        src/hal/posix/hal_sensor_posix.c \
+        src/hal/posix/hal_shell_posix.c
 
 .PHONY: all clean
 

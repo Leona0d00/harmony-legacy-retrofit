@@ -16,6 +16,8 @@ static_library("project") {
         "src/hal/hi3861/hal_serial_hi3861.c",
         "src/hal/hi3861/hal_time_hi3861.c",
         "src/hal/hi3861/hal_net_hi3861.c",
+        "src/hal/hi3861/hal_sensor_hi3861.c",
+        "src/hal/hi3861/hal_shell_hi3861.c",
 
         # 复用普中 BSP 的 Wi-Fi 与 MQTT 封装
         "//vendor/pzkj/pz_hi3861/common/bsp/src/bsp_wifi.c",

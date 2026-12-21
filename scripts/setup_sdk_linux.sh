@@ -175,6 +175,14 @@ main() {
     exit 1
   fi
 
+  # 厂商原始 zip 可能携带 Windows 预编译的 src/out（build.ninja 写死 gn.exe），
+  # 保留它会导致 Linux 首次增量编译失败，检测到即自动清理。
+  local ninja_file="${SDK_DIR}/src/out/hispark_pegasus/wifiiot_hispark_pegasus/build.ninja"
+  if [[ -f "${ninja_file}" ]] && grep -qiE 'gn\.exe|win64-x64' "${ninja_file}"; then
+    echo "[setup] 检测到残留的 Windows 编译缓存（src/out），正在清理..."
+    rm -rf "${SDK_DIR}/src/out"
+  fi
+
   echo "[setup] 补齐 Linux 构建工具与 ELF 可执行权限，并转换脚本换行符..."
   chmod +x "${SDK_DIR}/src/prebuilts/build-tools/linux-x86/bin/gn" \
            "${SDK_DIR}/src/prebuilts/build-tools/linux-x86/bin/ninja"

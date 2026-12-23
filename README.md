@@ -1,7 +1,7 @@
-# 存量设备低成本鸿蒙化改造模组
+# 面向存量工业设备的开源鸿蒙边缘多维感知与运维控制终端
 
-> 面向泵阀、电气零部件、汽摩配等存量工业设备的外置鸿蒙化改造模组：
-> **RS485/Modbus 采集 → 边缘阈值与迟滞控制决策 → 受控执行（FC05 写线圈 + FC01 回读校验）→ MQTT 审计上报 → 本地 Web 运维看板**。
+> 保留仓库名 `harmony-legacy-retrofit`。以 **Hi3861 板载 5 路实板多维传感器阵列 + `IO14 PWM5` 直流风扇闭环**为主演示与外挂感知入口，**RS485/Modbus RTU 总线**作为老旧 PLC / 工业仪表的备用扩展通道：
+> **多维感知（热敏/光敏/雨滴/声音/触摸） / RS485 备用采集 → 边缘闭环决策（`auto` 迟滞 / `prop` 比例调速 / `manual` 滑条手调） → 受控执行（15ms PWM 消隐抗拉载误差） → MQTT 上报 → 4 标签页 Web 运维终端（含可折叠双通道 AT/MQTT 交互窗口）**。
 
 项目采用 **跨平台双后端架构**（`hal/hi3861` + `hal/posix`）：同一套 C 协议栈与闭环控制代码，既可编译烧录到普中 Hi3861（OpenHarmony LiteOS-M）开发板，也可在任意 Linux / WSL2 主机上用原生 `gcc` 编译运行，实现零硬件软件在环（SIL）闭环演示与自动验收。
 
@@ -12,13 +12,13 @@
                                                                                               |
   +-------------------------------------------------------------------------------------------+
   |  边缘改造节点（同一套 C99 核心：app_core + control.c + modbus_rtu.c + device_profile）
-  |    ├── Hi3861 后端 (hal/hi3861): UART1 + MAX3485(IO8) + 本地热敏(ADC5/IO7) + AT Shell(UART0) + Wi-Fi/MQTT
+  |    ├── Hi3861 后端 (hal/hi3861): 5路传感(IO11/5/10/7/9/13) + PWM5风扇(IO14, 15ms消隐) + AT Shell(UART0) + RS485备用(UART1/IO8) + Wi-Fi/MQTT
   |    └── Linux 后端  (hal/posix) : termios(/dev/ttyACM* 或 socat 虚拟串口) + POSIX TCP MQTT
   +-------------------------------------------------------------------------------------------+
                                               |
                             MQTT (report / alarm / action / cmd)
                                               v
-  [本地 Web 运维看板 web_dashboard.py (SSE + 实时曲线 + 审计时间线 + 故障注入)]
+  [4-Tab Web 运维终端 web_dashboard.py (总览灯牌 + 双轨温控功率曲线 + 滑条手调 + RS485仿真 + 内嵌AT/MQTT终端)]
 ```
 
 ## 核心特性
@@ -27,7 +27,8 @@
 - **默认只读安全边界**：固件默认 `APP_CONTROL_ENABLE=0`（`readonly` 模式），演示或验收时按需开启 `auto` / `manual` 模式，不擅自改动现场原控制回路。
 - **跨平台双后端（Hi3861 + Linux POSIX）**：业务、协议与控制逻辑零平台依赖；Linux 后端零外部 C 库依赖，`make` 一秒编译即可在任意 Linux 主机上跑通完整 C 固件闭环。
 - **本地 Web 运维看板**：基于 Python 标准库 `ThreadingHTTPServer` + SSE + 单页零构建前端（无外网 CDN 依赖），支持实时曲线、执行器状态、审计回放与热模型故障注入。
-- **双数据源共存与内置串口 AT Shell**：支持 RS485/Modbus 与本地热敏传感器（普中 CN18，`ADC5 + IO7`）自动识别与看板一键切换（热敏模式下执行器自动架空，原有仿真闭环 100% 保留）；同时内置轻量 `UART0` AT Shell（`AT+SHHELP` / `AT+STATUS` / `AT+READ` / `AT+SRC` / `AT+CAL`），断网也可直连 COM 口调试。
+- **5 路实板多维传感与 `IO14 PWM5` 闭环执行**：支持热敏（`IO11/ADC5`）、光敏（`IO5/ADC2` + `IO10`）、触摸（`IO7`，含 20ms 脉冲锁存）、声音（`IO9`，含 20ms 脉冲锁存）与雨滴（`IO13`）五路真机采集；直流风扇走 `IO14` 硬件 `PWM5` 10 kHz 调速（35–99% 死区映射），采样前自动执行 **15 ms 瞬停消隐**消除共电源拉载压降伪温升误差，RS485/Modbus 保留为备用工业总线通道。
+- **4 标签页 Web 运维终端 + 内嵌双通道交互窗口**：单页零外网 CDN 依赖，含「监控总览（4 联多维灯牌）」「温控与功率双轨曲线」「执行器 0–100% 滑条手调台」「RS485 SIL 仿真与筛选审计」4 个标签页，并在右侧提供可折叠常驻交互终端（支持 **串口 AT 直连**［复用 `at_shell.py` 去刷屏过滤，可一键释放串口以便烧录］与 **MQTT 远程简写指令**双通道）。
 - **一键自动化闭环验收**：`verify_closed_loop.py` 一条命令验证正常采集、越限自动开启、热模型降温迟滞关断与继电器粘连 `LOCKOUT` 保护。
 
 ## 3 分钟快速体验（Linux / WSL 零硬件原生闭环）
@@ -67,7 +68,7 @@ harmony-legacy-retrofit/
 │   ├── common_config.py    # 统一配置加载器（CLI > 环境变量 > local > 默认）
 │   ├── flash/              # 内置跨平台 Hi3861 串口烧录工具（hiburn.py）
 │   ├── modbus_sim/         # Modbus RTU 从站 + 一阶热过程仿真模型（SIL）
-│   ├── ops/                # 本地 Web 运维看板（web_dashboard.py）与终端看板
+│   ├── ops/                # 4-Tab Web 运维终端（web_dashboard.py）、去刷屏串口 AT Shell（at_shell.py）与终端看板
 │   └── verify/             # 闭环自动验收脚本（verify_closed_loop.py / verify_rs485.py）
 └── docs/                   # 专题文档（部署、演示、驱动架构、契约、原理图）
 ```
@@ -80,5 +81,6 @@ harmony-legacy-retrofit/
 | [Windows 端完整部署流程](docs/Windows端完整部署流程.md) | 纯 Windows 宿主机下的 Python/Mosquitto/DevEco 环境搭建、COM 口辨析、编译烧录、Web 看板闭环演示与排障 |
 | [驱动与协议适配指南](docs/驱动与协议适配指南.md) | HAL 四层同构架构、HDF 迁移映射、新增设备/执行器与新协议指南 |
 | [点位与通信契约](docs/点位与通信契约.md) | 保持寄存器、线圈与 MQTT（`report`/`alarm`/`action`/`cmd`）唯一契约事实源 |
+| [普中传感器模块与外设接线参考](docs/普中传感器模块与外设接线参考.md) | 5 路实板传感器阵列 + `IO14 PWM5` 直流风扇接线、引脚占用与 15ms 消隐说明 |
 | [普中-Hi3861开发板原理（部分）](docs/普中-Hi3861开发板原理（部分）.md) | 开发板原理图文本化与引脚核验依据 |
 | [补充说明](补充说明.md) | OpenHarmony SDK 树外改动摘要与编译接入速查 |

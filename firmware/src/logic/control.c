@@ -113,7 +113,8 @@ static void ExecuteSwitchDrive(ControlCtx *ctx, const ProtocolOps *proto,
 
 /* 执行一次比例调速功率驱动（写功率寄存器 0..100%，并同步线圈启停状态）。 */
 static void ExecutePropDrive(ControlCtx *ctx, const ProtocolOps *proto,
-                             uint8_t target_pwr, uint32_t now_ms, ControlEvent *ev)
+                             uint8_t target_pwr, const char *reason,
+                             uint32_t now_ms, ControlEvent *ev)
 {
     int before_pwr = (int)ctx->power_pct;
     int after_pwr = -1;
@@ -160,7 +161,7 @@ static void ExecutePropDrive(ControlCtx *ctx, const ProtocolOps *proto,
         ev->triggered  = 1;
         ev->actuator   = ctx->act->name;
         ev->action     = "power";
-        ev->reason     = (rc == 0) ? "prop_adjust" : ((rc == -1) ? "verify_mismatch_lockout" : "comm_timeout_lockout");
+        ev->reason     = (rc == 0) ? reason : ((rc == -1) ? "verify_mismatch_lockout" : "comm_timeout_lockout");
         ev->before_val = before_pwr;
         ev->after_val  = after_pwr;
         ev->power_pct  = (int)ctx->power_pct;
@@ -251,7 +252,7 @@ void Control_Step(ControlCtx *ctx, const ProtocolOps *proto,
         if (diff >= PROP_POWER_DEADBAND_PCT ||
             (target_pwr == 0 && ctx->power_pct != 0) ||
             (target_pwr == 100 && ctx->power_pct != 100)) {
-            ExecutePropDrive(ctx, proto, target_pwr, now_ms, ev);
+            ExecutePropDrive(ctx, proto, target_pwr, "prop_adjust", now_ms, ev);
         }
     }
 }
@@ -287,4 +288,22 @@ void Control_Failsafe(ControlCtx *ctx, const ProtocolOps *proto,
     }
     safe_on = (ctx->act->failsafe_raw != 0) ? 1 : 0;
     ExecuteSwitchDrive(ctx, proto, safe_on, "comm_failsafe", now_ms, ev);
+}
+
+void Control_ManualSetPower(ControlCtx *ctx, const ProtocolOps *proto,
+                            uint8_t target_pct, uint32_t now_ms, ControlEvent *ev)
+{
+    if (ev != NULL) {
+        memset(ev, 0, sizeof(*ev));
+    }
+    if (ctx == NULL || ctx->act == NULL || proto == NULL) {
+        return;
+    }
+    if (ctx->mode != CTRL_MODE_MANUAL || ctx->state == CTRL_LOCKOUT) {
+        return;
+    }
+    if (target_pct > 100U) {
+        target_pct = 100U;
+    }
+    ExecutePropDrive(ctx, proto, target_pct, "manual_power", now_ms, ev);
 }

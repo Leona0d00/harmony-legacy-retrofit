@@ -86,13 +86,88 @@ static void ReportPointWithSource(const char *name, uint16_t raw,
     }
 }
 
-/* 上报本地热敏传感器的温度、ADC 原始值、电压与 DO 比较器状态（不触发执行器）。 */
-static void ReportThermistorSample(const HalSensorSample *s)
+/* 上报本地 5 路传感器（热敏/光敏/触摸/声音/雨滴）点位。 */
+static void ReportThermistorSample(const HalSensorSample *s,
+                                   uint8_t touch_latched,
+                                   uint8_t sound_latched)
 {
+    uint8_t tch = (s->touch_do || touch_latched) ? 1U : 0U;
+    uint8_t snd = (s->sound_do == 0U || sound_latched) ? 0U : 1U;
+
     ReportPointWithSource("温度", s->temp_x10, 10, APP_THERM_ALARM_MAX_X10, "thermistor");
     ReportPointWithSource("therm_adc", s->adc_raw, 1, 0, "thermistor");
     ReportPointWithSource("therm_mv", s->voltage_mv, 1, 0, "thermistor");
-    ReportPointWithSource("therm_do", s->do_state, 1, 0, "thermistor");
+    ReportPointWithSource("light_do", s->light_do, 1, 0, "thermistor");
+    ReportPointWithSource("rain_do", s->rain_do, 1, 0, "thermistor");
+    ReportPointWithSource("sound_do", snd, 1, 0, "thermistor");
+    ReportPointWithSource("touch_do", tch, 1, 0, "thermistor");
+}
+
+/* 本地传感模式下根据控制模式（auto/prop/readonly）驱动 IO14 PWM5 直流风扇。 */
+static void StepLocalFan(uint16_t temp_x10, uint32_t now_ms)
+{
+    uint8_t cur_pwr;
+    uint8_t next_pwr;
+    const char *reason = NULL;
+
+    if (!g_hasCtrl) {
+        return;
+    }
+    cur_pwr = HalSensor_GetFanPower();
+    next_pwr = cur_pwr;
+
+    if (g_ctrl.mode == CTRL_MODE_READONLY) {
+        if (cur_pwr != 0U) {
+            next_pwr = 0U;
+            reason = "readonly_safe";
+        }
+    } else if (g_ctrl.mode == CTRL_MODE_AUTO) {
+        /* 桌面热敏两位式回差：>=32.0℃ 满转，<=26.0℃ 停转。 */
+        if (temp_x10 >= APP_THERM_ALARM_MAX_X10 && cur_pwr == 0U) {
+            next_pwr = 100U;
+            reason = "local_over_limit";
+        } else if (temp_x10 <= 260U && cur_pwr > 0U) {
+            next_pwr = 0U;
+            reason = "local_recovered";
+        }
+    } else if (g_ctrl.mode == CTRL_MODE_PROP) {
+        /* 桌面热敏比例调速：目标 26.0℃，比例带 10.0℃（36.0℃ 满转），死区 4%。 */
+        int32_t diff = (int32_t)temp_x10 - 260;
+        uint8_t desired = 0U;
+        if (diff > 0) {
+            int32_t p = (diff * 100 + 50) / 100;
+            desired = (p > 100) ? 100U : (uint8_t)p;
+        }
+        if ((desired == 0U && cur_pwr > 0U) ||
+            (desired > 0U && cur_pwr == 0U) ||
+            (unsigned int)(desired > cur_pwr ? (desired - cur_pwr) : (cur_pwr - desired)) >= 4U) {
+            next_pwr = desired;
+            reason = "local_prop_adjust";
+        }
+    } else {
+        return;
+    }
+
+    if (reason != NULL && next_pwr != cur_pwr) {
+        ControlEvent ev;
+        HalSensor_SetFanPower(next_pwr);
+        g_ctrl.power_pct = next_pwr;
+        g_ctrl.current_on = (next_pwr > 0U) ? 1U : 0U;
+        g_ctrl.state = g_ctrl.current_on ? CTRL_ACTIVE : CTRL_IDLE;
+        g_ctrl.last_action_ms = now_ms;
+        g_ctrl.has_acted = 1;
+
+        ev.triggered  = 1;
+        ev.actuator   = g_ctrl.act->name;
+        ev.action     = "power";
+        ev.reason     = reason;
+        ev.before_val = (int)cur_pwr;
+        ev.after_val  = (int)next_pwr;
+        ev.power_pct  = (int)next_pwr;
+        ev.ok         = 1;
+        ev.state      = g_ctrl.state;
+        PublishAction(&ev);
+    }
 }
 
 /* 上报启动报文，包含当前模式、控制状态与数据源策略。 */
@@ -123,7 +198,7 @@ static void ReportHeartbeat(uint32_t uptime_s)
     const char *state_s = g_hasCtrl ? Control_StateStr(g_ctrl.state) : "IDLE";
     int coil_on = g_hasCtrl ? (int)g_ctrl.current_on : 0;
     int pwr_pct = g_hasCtrl ? (int)g_ctrl.power_pct : 0;
-    int act_bypass = (strcmp(g_activeSource, "thermistor") == 0) ? 1 : 0;
+    int act_bypass = 0;
 
     (void)snprintf(payload, sizeof(payload),
                    "{\"device\":\"%s\",\"ip\":\"%s\",\"uptime\":%u,"
@@ -178,6 +253,17 @@ static void OnDownlinkCmd(const char *topic, const char *payload)
             Control_SetMode(&g_ctrl, CTRL_MODE_MANUAL);
         } else if (strstr(payload, "\"readonly\"") != NULL) {
             Control_SetMode(&g_ctrl, CTRL_MODE_READONLY);
+            if (strcmp(g_activeSource, "thermistor") == 0 && HalSensor_GetFanPower() > 0U) {
+                uint8_t before = HalSensor_GetFanPower();
+                HalSensor_SetFanPower(0U);
+                g_ctrl.power_pct = 0U;
+                g_ctrl.current_on = 0U;
+                g_ctrl.state = CTRL_IDLE;
+                ev.triggered = 1; ev.actuator = g_ctrl.act->name; ev.action = "off";
+                ev.reason = "readonly_safe"; ev.before_val = (int)before; ev.after_val = 0;
+                ev.power_pct = 0; ev.ok = 1; ev.state = g_ctrl.state;
+                PublishAction(&ev);
+            }
         }
         ReportHeartbeat(now_ms / 1000U);
     } else if (strstr(payload, "reset_lockout") != NULL) {
@@ -185,17 +271,56 @@ static void OnDownlinkCmd(const char *topic, const char *payload)
         ReportHeartbeat(now_ms / 1000U);
     } else if (strstr(payload, "\"cmd\":\"actuator\"") != NULL ||
                strstr(payload, "\"cmd\": \"actuator\"") != NULL) {
-        /* 热敏模式下执行器逻辑已架空，忽略手动写线圈指令以免误触发总线超时。 */
+        uint8_t on = (strstr(payload, ":1") != NULL || strstr(payload, ": 1") != NULL) ? 1U : 0U;
         if (strcmp(g_activeSource, "thermistor") == 0) {
-            printf("[project] actuator bypassed in thermistor mode\n");
+            uint8_t before = HalSensor_GetFanPower();
+            uint8_t after = on ? 100U : 0U;
+            Control_SetMode(&g_ctrl, CTRL_MODE_MANUAL);
+            HalSensor_SetFanPower(after);
+            g_ctrl.power_pct = after;
+            g_ctrl.current_on = on;
+            g_ctrl.state = on ? CTRL_ACTIVE : CTRL_IDLE;
+            ev.triggered = 1; ev.actuator = g_ctrl.act->name; ev.action = on ? "on" : "off";
+            ev.reason = "manual_local_fan"; ev.before_val = (int)before; ev.after_val = (int)after;
+            ev.power_pct = (int)after; ev.ok = 1; ev.state = g_ctrl.state;
+            PublishAction(&ev);
             ReportHeartbeat(now_ms / 1000U);
             return;
         }
-        {
-            uint8_t on = (strstr(payload, ":1") != NULL || strstr(payload, ": 1") != NULL) ? 1 : 0;
-            Control_ManualSet(&g_ctrl, g_proto, on, now_ms, &ev);
-            PublishAction(&ev);
+        Control_ManualSet(&g_ctrl, g_proto, on, now_ms, &ev);
+        PublishAction(&ev);
+    } else if (strstr(payload, "\"cmd\":\"power\"") != NULL ||
+               strstr(payload, "\"cmd\": \"power\"") != NULL) {
+        const char *vp = strstr(payload, "\"value\"");
+        int pwr = 0;
+        if (vp != NULL) {
+            vp = strchr(vp, ':');
+            if (vp != NULL) {
+                while (*vp == ':' || *vp == ' ') { vp++; }
+                while (*vp >= '0' && *vp <= '9') { pwr = pwr * 10 + (*vp - '0'); vp++; }
+            }
         }
+        if (pwr < 0) { pwr = 0; }
+        if (pwr > 100) { pwr = 100; }
+        if (strcmp(g_activeSource, "thermistor") == 0) {
+            uint8_t before = HalSensor_GetFanPower();
+            Control_SetMode(&g_ctrl, CTRL_MODE_MANUAL);
+            HalSensor_SetFanPower((uint8_t)pwr);
+            g_ctrl.power_pct = (uint8_t)pwr;
+            g_ctrl.current_on = (pwr > 0) ? 1U : 0U;
+            g_ctrl.state = g_ctrl.current_on ? CTRL_ACTIVE : CTRL_IDLE;
+            ev.triggered = 1; ev.actuator = g_ctrl.act->name; ev.action = "power";
+            ev.reason = "manual_local_power"; ev.before_val = (int)before; ev.after_val = pwr;
+            ev.power_pct = pwr; ev.ok = 1; ev.state = g_ctrl.state;
+            PublishAction(&ev);
+            ReportHeartbeat(now_ms / 1000U);
+            return;
+        }
+        /* RS485 模式下滑条同样直接切入手动模式并驱动 FC06/FC05。 */
+        Control_SetMode(&g_ctrl, CTRL_MODE_MANUAL);
+        Control_ManualSetPower(&g_ctrl, g_proto, (uint8_t)pwr, now_ms, &ev);
+        PublishAction(&ev);
+        ReportHeartbeat(now_ms / 1000U);
     }
 }
 
@@ -204,7 +329,7 @@ static int ShellGetStatus(char *buf, int buf_len)
 {
     const char *mode_s = g_hasCtrl ? Control_ModeStr(g_ctrl.mode) : "readonly";
     const char *state_s = g_hasCtrl ? Control_StateStr(g_ctrl.state) : "IDLE";
-    int bypass = (strcmp(g_activeSource, "thermistor") == 0) ? 1 : 0;
+    int bypass = 0;
 
     if (buf == NULL || buf_len <= 0 || g_dev == NULL) {
         return -1;
@@ -231,13 +356,15 @@ static int ShellReadSensor(char *buf, int buf_len)
         return 0;
     }
     (void)snprintf(buf, (size_t)buf_len,
-                   "temp=%u.%uC,adc=%u,mv=%u,do=%u,present=%u",
+                   "T=%u.%uC(adc=%u) L=%u(do=%u) TCH=%u SND=%u RAIN=%u",
                    (unsigned int)(s.temp_x10 / 10U),
                    (unsigned int)(s.temp_x10 % 10U),
                    (unsigned int)s.adc_raw,
-                   (unsigned int)s.voltage_mv,
-                   (unsigned int)s.do_state,
-                   (unsigned int)s.present);
+                   (unsigned int)s.light_adc,
+                   (unsigned int)s.light_do,
+                   (unsigned int)s.touch_do,
+                   (unsigned int)s.sound_do,
+                   (unsigned int)s.rain_do);
     return 0;
 }
 
@@ -300,6 +427,8 @@ void AppCore_Run(const AppRuntimeCfg *cfg)
     uint32_t poll_ms;
     uint32_t last_hb_ms;
     uint8_t fail_streak = 0;
+    uint8_t touch_latched = 0;
+    uint8_t sound_latched = 0;
     uint16_t raw_buf[MAX_POINTS_BATCH];
 
     g_proto = &g_modbusRtuOps;
@@ -369,7 +498,10 @@ void AppCore_Run(const AppRuntimeCfg *cfg)
             g_activeSource = "thermistor";
             if (HalSensor_ReadThermistor(&sample) == 0) {
                 fail_streak = 0;
-                ReportThermistorSample(&sample);
+                ReportThermistorSample(&sample, touch_latched, sound_latched);
+                touch_latched = 0;
+                sound_latched = 0;
+                StepLocalFan(sample.temp_x10, HalTime_NowMs());
             }
         } else {
             /* 连续地址合并为一次 FC03 批量读，降低 RS485 总线占用与轮询延迟。 */
@@ -407,7 +539,10 @@ void AppCore_Run(const AppRuntimeCfg *cfg)
                         ReportHeartbeat(HalTime_NowMs() / 1000U);
                     }
                     fail_streak = 0;
-                    ReportThermistorSample(&sample);
+                    ReportThermistorSample(&sample, touch_latched, sound_latched);
+                    touch_latched = 0;
+                    sound_latched = 0;
+                    StepLocalFan(sample.temp_x10, HalTime_NowMs());
                 } else {
                     g_activeSource = "rs485";
                     fail_streak++;
@@ -434,11 +569,12 @@ void AppCore_Run(const AppRuntimeCfg *cfg)
         }
 #endif
 
-        {
-            uint32_t elapsed = HalTime_NowMs() - loop_start;
-            if (elapsed < poll_ms) {
-                HalTime_SleepMs(poll_ms - elapsed);
-            }
+        /* 轮询等待期间每 20ms 扫一次触摸与声音脉冲，防止瞬态信号漏采。 */
+        while ((HalTime_NowMs() - loop_start) < poll_ms) {
+            uint32_t rem = poll_ms - (HalTime_NowMs() - loop_start);
+            uint32_t step = (rem > 20U) ? 20U : rem;
+            HalSensor_PollLatch(&touch_latched, &sound_latched);
+            HalTime_SleepMs(step);
         }
     }
 }

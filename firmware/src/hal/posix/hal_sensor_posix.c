@@ -8,9 +8,29 @@
 #include <stddef.h>
 #include <string.h>
 
+/* POSIX 后端虚拟风扇功率状态（仅用于保持跨平台接口一致）。 */
+static uint8_t g_posixFanPct = 0;
+
 int HalSensor_Init(void)
 {
+    g_posixFanPct = 0;
     return 0;
+}
+
+void HalSensor_SetFanPower(uint8_t pct)
+{
+    g_posixFanPct = (pct > 100U) ? 100U : pct;
+}
+
+uint8_t HalSensor_GetFanPower(void)
+{
+    return g_posixFanPct;
+}
+
+void HalSensor_PollLatch(uint8_t *touch_latched, uint8_t *sound_latched)
+{
+    (void)touch_latched;
+    (void)sound_latched;
 }
 
 int HalSensor_SetThermCal(uint16_t adc_low, uint16_t temp_low_x10,

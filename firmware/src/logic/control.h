@@ -69,6 +69,10 @@ void Control_Step(ControlCtx *ctx, const ProtocolOps *proto,
 void Control_ManualSet(ControlCtx *ctx, const ProtocolOps *proto,
                        uint8_t target_on, uint32_t now_ms, ControlEvent *ev);
 
+/* 手动模式下直接设定执行器连续功率（0..100%）。 */
+void Control_ManualSetPower(ControlCtx *ctx, const ProtocolOps *proto,
+                            uint8_t target_pct, uint32_t now_ms, ControlEvent *ev);
+
 /* 失联或连续采集失败时尝试将执行器拉回安全态（0% / OFF）。 */
 void Control_Failsafe(ControlCtx *ctx, const ProtocolOps *proto,
                       uint32_t now_ms, ControlEvent *ev);

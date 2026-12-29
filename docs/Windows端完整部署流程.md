@@ -26,7 +26,8 @@
 | :--- | :--- | :--- | :--- |
 | `1883/TCP` | Mosquitto MQTT Broker | `0.0.0.0:1883` | Mosquitto 2.x 默认仅监听本机且禁匿名，须开启全网卡监听并在 Windows 防火墙放行 `1883/TCP` 入站；若本机同时装有 WSL2 `mirrored` 模式，切勿与 WSL Mosquitto 同时监听 `1883` |
 | `8080/TCP` | 4-Tab Web 运维终端（`--web-port` 可改） | `0.0.0.0:8080` | 端口冲突时用 `--web-port 8088`；局域网访问需放行入站防火墙 |
-| `COMx`（CH340C） | Hi3861 烧录（921600）、启动日志、AT Shell 与 `--at-port` 直连（115200） | 如 `COM8`（按设备管理器复核） | **四项功能互斥**：烧录前须先退出 `at_shell.py` 或在 Web 右侧面板点击「释放串口」 |
+| `18830/UDP` | 局域网 Broker 自动发现应答（`--discover-port`） | `0.0.0.0:18830` | 配合板端 `AT+MQTT=auto` 自动发现本机 IP；局域网需放行入站 `18830/UDP` |
+| `COMx`（CH340C） | Hi3861 烧录（921600）、日志、AT Shell、在线配网与 **USB 串口免 MQTT 兜底**（115200） | 如 `COM8`（按设备管理器复核） | 烧录前须退出 `at_shell.py` 或在 Web 右侧点击「释放串口」；Web 端全双工桥支持遥测与 AT 并发 |
 | `COMx`（CH343） | 备用 USB-RS485 Modbus RTU 总线（仅启用备用总线时需要） | 如 `COM11`（按设备管理器复核） | 常驻 `slave_rtu.py` 与自动验收脚本互斥；主线 5 路传感演示无需接入 |
 | 蓝牙虚拟串口 | `BTHENUM` 蓝牙端口 | 如 `COM3` / `COM5` | **不可**用于烧录、AT Shell 或 RS485 |
 
@@ -237,12 +238,19 @@ pyserial-miniterm COM8 115200
 
 #### 启动命令与 4-Tab 操作
 
-激活 `.venv` 后直接启动 4-Tab Web 运维终端（将 `COM8` 替换为本机 CH340 端口号）：
+激活 `.venv` 后启动 4-Tab Web 运维终端（将 `COM8` 替换为本机 CH340 端口号）：
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
+
+# 常规启动（默认 auto：优先 MQTT，断网时可在顶栏一键切「USB 串口」兜底）
 python tools\ops\web_dashboard.py --host 0.0.0.0 --web-port 8080 --at-port COM8
+
+# 纯离线 USB 串口模式（无需 Wi-Fi 或 Mosquitto）
+python tools\ops\web_dashboard.py --host 0.0.0.0 --web-port 8080 --link-mode serial --at-port COM8
 ```
+
+- **顶栏三态连接切换与板端 Wi-Fi 开关**：支持在 **`自动`** / **`MQTT`** / **`USB 串口`** 间一键切换，并提供 **`板端 Wi-Fi: 开/关`** 一键切换纯串口零等待模式（500 ms / 2 Hz 高频刷新）；也可在右侧折叠面板 **「板卡在线配网（写入 Flash · 免重编烧录）」** 中直接修改 Wi-Fi SSID/密码（支持 Broker 填 `auto` 自动发现本机 IP）并重启联网。
 
 浏览器打开 `http://localhost:8080`，确认顶栏显示 `MQTT: 已连接` 与 `普中演示从站 v1 · 在线`
 （若数据源显示为 `RS485`，点击 **「板载多维传感 (主通道)」**）：
@@ -277,9 +285,10 @@ python tools\ops\at_shell.py --port COM8 --cmd AT+STATUS
 常用命令与真实返回示例：
 
 - `AT+SHHELP`：列出全部自定义 AT 命令；
-- `AT+STATUS`：`+STATUS:ip=192.168.10.121,policy=auto,active=thermistor,mode=auto,state=IDLE,coil=0,pwr=0,bypass=0`；
+- `AT+STATUS`：`+STATUS:ip=192.168.10.121,policy=thermistor,active=thermistor,mode=auto,state=IDLE,coil=0,pwr=0,bypass=0`；
 - `AT+READ`：`+READ:T=24.3C(adc=1972) L=120(do=1) TCH=0 SND=1 RAIN=1`；
-- `AT+SRC=<auto|rs485|thermistor>` / `AT+MODE=<readonly|auto|prop|manual|reset>` / `AT+CAL=<adcL,tL_x10,adcH,tH_x10>` / `AT+REBOOT`。
+- `AT+SRC=<thermistor|rs485>` / `AT+MODE=<readonly|auto|prop|manual|reset>` / `AT+PWR=<0..100>` / `AT+TELEM=<0|1>`；
+- `AT+NET` / `AT+WIFI=<ssid|off>[,<psk>]` / `AT+MQTT=<ip|auto>[,<port>]` / `AT+NETRST` / `AT+CAL=<adcL,tL_x10,adcH,tH_x10>` / `AT+REBOOT`。
 
 ### 5.3 备用路线：RS485 工业总线硬件在环、自动验收与离线回放
 

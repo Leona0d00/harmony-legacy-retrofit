@@ -20,9 +20,8 @@
 #define MAX_POINTS_BATCH       16
 #define FAILSAFE_FAIL_STREAK   3
 
-/* 采集数据源策略：auto 自动探测切换；rs485 仅 Modbus 总线；thermistor 仅本地热敏。 */
+/* 采集数据源策略：Hi3861 默认直连板载多维传感，POSIX 默认 RS485 SIL 仿真。 */
 typedef enum {
-    SRC_POLICY_AUTO = 0,
     SRC_POLICY_RS485 = 1,
     SRC_POLICY_THERMISTOR = 2
 } SensorSourcePolicy;
@@ -32,8 +31,23 @@ static const DeviceProfile *g_dev = NULL;
 static const ProtocolOps *g_proto = NULL;
 static ControlCtx g_ctrl;
 static int g_hasCtrl = 0;
-static SensorSourcePolicy g_srcPolicy = SRC_POLICY_AUTO;
+#ifdef __LITEOS_M__
+static SensorSourcePolicy g_srcPolicy = SRC_POLICY_THERMISTOR;
+static const char *g_activeSource = "thermistor";
+#else
+static SensorSourcePolicy g_srcPolicy = SRC_POLICY_RS485;
 static const char *g_activeSource = "rs485";
+#endif
+static int g_serialTelemEnable = APP_SERIAL_TELEM_DEFAULT;
+
+/* 统一事件发送口：按需向 UART0 镜像输出 @TELEM 帧，并走 MQTT 上报。 */
+static int PublishMsg(const char *topic, const char *payload)
+{
+    if (g_serialTelemEnable != 0 && topic != NULL && payload != NULL) {
+        printf("@TELEM:%s|%s\r\n", topic, payload);
+    }
+    return HalNet_MqttPublish(topic, payload);
+}
 
 /* 将数据源策略枚举转换为协议字符串。 */
 static const char *SourcePolicyStr(SensorSourcePolicy p)
@@ -41,10 +55,7 @@ static const char *SourcePolicyStr(SensorSourcePolicy p)
     if (p == SRC_POLICY_RS485) {
         return "rs485";
     }
-    if (p == SRC_POLICY_THERMISTOR) {
-        return "thermistor";
-    }
-    return "auto";
+    return "thermistor";
 }
 
 /* 将 ControlEvent 组装为审计 JSON 并发布到 action 主题。 */
@@ -63,7 +74,7 @@ static void PublishAction(const ControlEvent *ev)
                    ev->before_val, ev->after_val, ev->power_pct, ev->ok,
                    Control_StateStr(ev->state), Control_ModeStr(g_ctrl.mode));
     printf("[project] action: %s\n", payload);
-    (void)HalNet_MqttPublish(APP_MQTT_TOPIC_ACTION, payload);
+    (void)PublishMsg(APP_MQTT_TOPIC_ACTION, payload);
 }
 
 /* 上报单点采集结果与阈值告警状态，携带当前数据来源标识。 */
@@ -80,9 +91,9 @@ static void ReportPointWithSource(const char *name, uint16_t raw,
                    g_dev->name, name, (int)raw, (int)scale, alarm, source);
     if (alarm != 0) {
         printf("[project] alarm: %s=%d (%s)\n", name, (int)raw, source);
-        (void)HalNet_MqttPublish(APP_MQTT_TOPIC_ALARM, payload);
+        (void)PublishMsg(APP_MQTT_TOPIC_ALARM, payload);
     } else {
-        (void)HalNet_MqttPublish(APP_MQTT_TOPIC_REPORT, payload);
+        (void)PublishMsg(APP_MQTT_TOPIC_REPORT, payload);
     }
 }
 
@@ -183,7 +194,7 @@ static void ReportBoot(void)
                    "\"source_policy\":\"%s\",\"active_source\":\"%s\"}",
                    g_dev->name, HalNet_GetIp(), mode_s, state_s,
                    SourcePolicyStr(g_srcPolicy), g_activeSource);
-    if (HalNet_MqttPublish(APP_MQTT_TOPIC_REPORT, payload) == 0) {
+    if (PublishMsg(APP_MQTT_TOPIC_REPORT, payload) == 0) {
         printf("[project] boot report sent: %s\n", payload);
     } else {
         printf("[project] boot report failed\n");
@@ -208,7 +219,49 @@ static void ReportHeartbeat(uint32_t uptime_s)
                    g_dev->name, HalNet_GetIp(), (unsigned int)uptime_s,
                    mode_s, state_s, coil_on, pwr_pct,
                    SourcePolicyStr(g_srcPolicy), g_activeSource, act_bypass);
-    (void)HalNet_MqttPublish(APP_MQTT_TOPIC_REPORT, payload);
+    (void)PublishMsg(APP_MQTT_TOPIC_REPORT, payload);
+}
+
+/* 手动设置执行器输出功率（0..100%），统一适配板载 PWM5 风扇与 RS485 FC06。 */
+static int ApplyManualPower(int pwr, uint32_t now_ms)
+{
+    ControlEvent ev;
+
+    if (!g_hasCtrl) {
+        return -1;
+    }
+    if (pwr < 0) {
+        pwr = 0;
+    }
+    if (pwr > 100) {
+        pwr = 100;
+    }
+    if (strcmp(g_activeSource, "thermistor") == 0) {
+        uint8_t before = HalSensor_GetFanPower();
+        Control_SetMode(&g_ctrl, CTRL_MODE_MANUAL);
+        HalSensor_SetFanPower((uint8_t)pwr);
+        g_ctrl.power_pct = (uint8_t)pwr;
+        g_ctrl.current_on = (pwr > 0) ? 1U : 0U;
+        g_ctrl.state = g_ctrl.current_on ? CTRL_ACTIVE : CTRL_IDLE;
+        ev.triggered = 1;
+        ev.actuator = g_ctrl.act->name;
+        ev.action = "power";
+        ev.reason = "manual_local_power";
+        ev.before_val = (int)before;
+        ev.after_val = pwr;
+        ev.power_pct = pwr;
+        ev.ok = 1;
+        ev.state = g_ctrl.state;
+        PublishAction(&ev);
+        ReportHeartbeat(now_ms / 1000U);
+        return 0;
+    }
+    /* RS485 模式下滑条同样直接切入手动模式并驱动 FC06/FC05。 */
+    Control_SetMode(&g_ctrl, CTRL_MODE_MANUAL);
+    Control_ManualSetPower(&g_ctrl, g_proto, (uint8_t)pwr, now_ms, &ev);
+    PublishAction(&ev);
+    ReportHeartbeat(now_ms / 1000U);
+    return 0;
 }
 
 /* 白名单解析下行控制命令，处理 mode / source / actuator / reset_lockout 四类指令。 */
@@ -225,14 +278,13 @@ static void OnDownlinkCmd(const char *topic, const char *payload)
 
     if (strstr(payload, "\"cmd\":\"source\"") != NULL ||
         strstr(payload, "\"cmd\": \"source\"") != NULL) {
-        if (strstr(payload, "\"thermistor\"") != NULL) {
-            g_srcPolicy = SRC_POLICY_THERMISTOR;
-            g_activeSource = "thermistor";
-        } else if (strstr(payload, "\"rs485\"") != NULL) {
+        if (strstr(payload, "\"rs485\"") != NULL) {
             g_srcPolicy = SRC_POLICY_RS485;
             g_activeSource = "rs485";
-        } else if (strstr(payload, "\"auto\"") != NULL) {
-            g_srcPolicy = SRC_POLICY_AUTO;
+        } else if (strstr(payload, "\"thermistor\"") != NULL ||
+                   strstr(payload, "\"auto\"") != NULL) {
+            g_srcPolicy = SRC_POLICY_THERMISTOR;
+            g_activeSource = "thermistor";
         }
         printf("[project] source policy -> %s\n", SourcePolicyStr(g_srcPolicy));
         ReportHeartbeat(now_ms / 1000U);
@@ -300,27 +352,7 @@ static void OnDownlinkCmd(const char *topic, const char *payload)
                 while (*vp >= '0' && *vp <= '9') { pwr = pwr * 10 + (*vp - '0'); vp++; }
             }
         }
-        if (pwr < 0) { pwr = 0; }
-        if (pwr > 100) { pwr = 100; }
-        if (strcmp(g_activeSource, "thermistor") == 0) {
-            uint8_t before = HalSensor_GetFanPower();
-            Control_SetMode(&g_ctrl, CTRL_MODE_MANUAL);
-            HalSensor_SetFanPower((uint8_t)pwr);
-            g_ctrl.power_pct = (uint8_t)pwr;
-            g_ctrl.current_on = (pwr > 0) ? 1U : 0U;
-            g_ctrl.state = g_ctrl.current_on ? CTRL_ACTIVE : CTRL_IDLE;
-            ev.triggered = 1; ev.actuator = g_ctrl.act->name; ev.action = "power";
-            ev.reason = "manual_local_power"; ev.before_val = (int)before; ev.after_val = pwr;
-            ev.power_pct = pwr; ev.ok = 1; ev.state = g_ctrl.state;
-            PublishAction(&ev);
-            ReportHeartbeat(now_ms / 1000U);
-            return;
-        }
-        /* RS485 模式下滑条同样直接切入手动模式并驱动 FC06/FC05。 */
-        Control_SetMode(&g_ctrl, CTRL_MODE_MANUAL);
-        Control_ManualSetPower(&g_ctrl, g_proto, (uint8_t)pwr, now_ms, &ev);
-        PublishAction(&ev);
-        ReportHeartbeat(now_ms / 1000U);
+        (void)ApplyManualPower(pwr, now_ms);
     }
 }
 
@@ -374,12 +406,10 @@ static int ShellSetSource(const char *src_name)
     if (src_name == NULL) {
         return -1;
     }
-    if (strcmp(src_name, "auto") == 0) {
-        g_srcPolicy = SRC_POLICY_AUTO;
-    } else if (strcmp(src_name, "rs485") == 0) {
+    if (strcmp(src_name, "rs485") == 0) {
         g_srcPolicy = SRC_POLICY_RS485;
         g_activeSource = "rs485";
-    } else if (strcmp(src_name, "thermistor") == 0) {
+    } else if (strcmp(src_name, "thermistor") == 0 || strcmp(src_name, "auto") == 0) {
         g_srcPolicy = SRC_POLICY_THERMISTOR;
         g_activeSource = "thermistor";
     } else {
@@ -397,6 +427,24 @@ static int ShellSetMode(const char *mode_name)
     }
     if (strcmp(mode_name, "readonly") == 0) {
         Control_SetMode(&g_ctrl, CTRL_MODE_READONLY);
+        if (strcmp(g_activeSource, "thermistor") == 0 && HalSensor_GetFanPower() > 0U) {
+            ControlEvent ev;
+            uint8_t before = HalSensor_GetFanPower();
+            HalSensor_SetFanPower(0U);
+            g_ctrl.power_pct = 0U;
+            g_ctrl.current_on = 0U;
+            g_ctrl.state = CTRL_IDLE;
+            ev.triggered = 1;
+            ev.actuator = g_ctrl.act->name;
+            ev.action = "off";
+            ev.reason = "readonly_safe";
+            ev.before_val = (int)before;
+            ev.after_val = 0;
+            ev.power_pct = 0;
+            ev.ok = 1;
+            ev.state = g_ctrl.state;
+            PublishAction(&ev);
+        }
     } else if (strcmp(mode_name, "auto") == 0) {
         Control_SetMode(&g_ctrl, CTRL_MODE_AUTO);
     } else if (strcmp(mode_name, "prop") == 0) {
@@ -421,9 +469,28 @@ static int ShellResetLockout(void)
     return 0;
 }
 
+/* Shell 回调：经 AT+PWR=<0..100> 手动设置执行器功率。 */
+static int ShellSetPower(int pct)
+{
+    return ApplyManualPower(pct, HalTime_NowMs());
+}
+
+/* Shell 回调：经 AT+TELEM=<0|1> 开关 UART0 @TELEM 遥测镜像流。 */
+static int ShellSetTelem(int enable)
+{
+    g_serialTelemEnable = enable ? 1 : 0;
+    if (g_serialTelemEnable) {
+        ReportBoot();
+        ReportHeartbeat(HalTime_NowMs() / 1000U);
+    }
+    return 0;
+}
+
 void AppCore_Run(const AppRuntimeCfg *cfg)
 {
     HalNetConfig net_cfg;
+    char runtime_broker_ip[64];
+    uint16_t runtime_broker_port;
     uint32_t poll_ms;
     uint32_t last_hb_ms;
     uint8_t fail_streak = 0;
@@ -441,6 +508,12 @@ void AppCore_Run(const AppRuntimeCfg *cfg)
         g_hasCtrl = 1;
     }
 
+    (void)snprintf(runtime_broker_ip, sizeof(runtime_broker_ip), "%s",
+                   (cfg->broker_ip != NULL) ? cfg->broker_ip : APP_MQTT_BROKER_IP);
+    runtime_broker_port = cfg->broker_port;
+    (void)HalNet_LoadNetConfig(runtime_broker_ip, (int)sizeof(runtime_broker_ip),
+                               &runtime_broker_port);
+
     (void)HalSensor_Init();
     {
         HalShellCallbacks shell_cbs;
@@ -450,6 +523,12 @@ void AppCore_Run(const AppRuntimeCfg *cfg)
         shell_cbs.set_mode      = ShellSetMode;
         shell_cbs.reset_lockout = ShellResetLockout;
         shell_cbs.set_therm_cal = HalSensor_SetThermCal;
+        shell_cbs.set_power     = ShellSetPower;
+        shell_cbs.set_telem     = ShellSetTelem;
+        shell_cbs.get_net_cfg   = HalNet_FormatNetConfig;
+        shell_cbs.set_wifi_cfg  = HalNet_SaveWifiConfig;
+        shell_cbs.set_mqtt_cfg  = HalNet_SaveMqttConfig;
+        shell_cbs.reset_net_cfg = HalNet_ResetNetConfig;
         if (HalShell_Init(&shell_cbs) == 0) {
             printf("[project] AT shell ready (try AT+SHHELP)\n");
         }
@@ -467,18 +546,20 @@ void AppCore_Run(const AppRuntimeCfg *cfg)
                cfg->serial_port ? cfg->serial_port : "UART1");
     }
     if (HalNet_ConnectWifi() != 0) {
-        printf("[project] network connect failed\n");
+        printf("[project] network connect failed, auto-enable UART0 @TELEM fallback\n");
+        g_serialTelemEnable = 1;
     }
 
-    net_cfg.broker_ip   = cfg->broker_ip;
-    net_cfg.broker_port = cfg->broker_port;
+    net_cfg.broker_ip   = runtime_broker_ip;
+    net_cfg.broker_port = runtime_broker_port;
     net_cfg.client_id   = APP_MQTT_CLIENT_ID;
     net_cfg.username    = APP_MQTT_USERNAME;
     net_cfg.password    = APP_MQTT_PASSWORD;
     net_cfg.cmd_topic   = APP_MQTT_TOPIC_CMD;
 
     if (HalNet_MqttInit(&net_cfg, OnDownlinkCmd) != 0) {
-        printf("[project] mqtt init failed (%s:%u)\n", cfg->broker_ip, cfg->broker_port);
+        printf("[project] mqtt init failed (%s:%u)\n",
+               runtime_broker_ip, (unsigned int)runtime_broker_port);
     } else {
         ReportBoot();
     }
@@ -528,31 +609,7 @@ void AppCore_Run(const AppRuntimeCfg *cfg)
                 }
             }
 
-            /* 自动模式下 RS485 无应答时，若检测到热敏模块在位则无缝切换并架空执行器。 */
-            if (!rs485_ok && g_srcPolicy == SRC_POLICY_AUTO) {
-                HalSensorSample sample;
-                if (HalSensor_ReadThermistor(&sample) == 0 && sample.present) {
-                    if (strcmp(g_activeSource, "thermistor") != 0) {
-                        g_activeSource = "thermistor";
-                        printf("[project] auto switched to local thermistor (adc=%u)\n",
-                               (unsigned int)sample.adc_raw);
-                        ReportHeartbeat(HalTime_NowMs() / 1000U);
-                    }
-                    fail_streak = 0;
-                    ReportThermistorSample(&sample, touch_latched, sound_latched);
-                    touch_latched = 0;
-                    sound_latched = 0;
-                    StepLocalFan(sample.temp_x10, HalTime_NowMs());
-                } else {
-                    g_activeSource = "rs485";
-                    fail_streak++;
-                    if (g_hasCtrl && fail_streak == FAILSAFE_FAIL_STREAK) {
-                        ControlEvent ev;
-                        Control_Failsafe(&g_ctrl, g_proto, HalTime_NowMs(), &ev);
-                        PublishAction(&ev);
-                    }
-                }
-            } else if (!rs485_ok) {
+            if (!rs485_ok) {
                 fail_streak++;
                 if (g_hasCtrl && fail_streak == FAILSAFE_FAIL_STREAK) {
                     ControlEvent ev;
@@ -569,12 +626,17 @@ void AppCore_Run(const AppRuntimeCfg *cfg)
         }
 #endif
 
-        /* 轮询等待期间每 20ms 扫一次触摸与声音脉冲，防止瞬态信号漏采。 */
-        while ((HalTime_NowMs() - loop_start) < poll_ms) {
-            uint32_t rem = poll_ms - (HalTime_NowMs() - loop_start);
-            uint32_t step = (rem > 20U) ? 20U : rem;
-            HalSensor_PollLatch(&touch_latched, &sound_latched);
-            HalTime_SleepMs(step);
+        /* 串口直连本地传感模式采用高频 500ms 刷新；其余场景沿用档案周期。 */
+        {
+            uint32_t eff_poll_ms = (g_serialTelemEnable && g_srcPolicy == SRC_POLICY_THERMISTOR)
+                                       ? (uint32_t)APP_SERIAL_POLL_MS
+                                       : poll_ms;
+            while ((HalTime_NowMs() - loop_start) < eff_poll_ms) {
+                uint32_t rem = eff_poll_ms - (HalTime_NowMs() - loop_start);
+                uint32_t step = (rem > 20U) ? 20U : rem;
+                HalSensor_PollLatch(&touch_latched, &sound_latched);
+                HalTime_SleepMs(step);
+            }
         }
     }
 }

@@ -111,13 +111,28 @@
   .metrics-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
   @media (max-width: 820px) { .metrics-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .formula { margin-top: 6px; padding: 7px 10px; background: var(--card-dark); border: 1px solid var(--border); border-radius: 6px; font-family: ui-monospace, monospace; font-size: 12px; color: #f8fafc; }
+  .link-switch { display: inline-flex; background: var(--card-dark); border: 1px solid var(--border); border-radius: 999px; padding: 2px; gap: 2px; }
+  .link-switch button { border: none; background: transparent; color: var(--muted); padding: 3px 9px; border-radius: 999px; font-size: 11.5px; }
+  .link-switch button.active-pill { background: var(--cool); color: #020617; font-weight: 700; }
+  .netcfg-box { margin-bottom: 8px; background: var(--card-dark); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; font-size: 12px; }
+  .netcfg-box summary { cursor: pointer; color: var(--cool); font-weight: 600; user-select: none; }
+  .netcfg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 7px; }
+  .netcfg-grid input { background: #020617; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 7px; font-size: 11.5px; min-width: 0; }
+  .netcfg-actions { display: flex; gap: 5px; margin-top: 6px; flex-wrap: wrap; }
+  .netcfg-actions button { padding: 3px 8px; font-size: 11px; }
 </style>
 </head>
 <body>
   <div class="topbar">
     <div class="title"><span class="dot"></span>存量设备鸿蒙改造模组 · 多维边缘感知与闭环运维终端</div>
     <div class="chips">
-      <span id="c-mqtt" class="chip">MQTT: --</span>
+      <span class="link-switch" title="切换看板与开发板的连接通道（支持断网 USB 串口兜底）">
+        <button id="lm-auto" class="active-pill" onclick="setLinkMode('auto')">自动</button>
+        <button id="lm-mqtt" onclick="setLinkMode('mqtt')">MQTT</button>
+        <button id="lm-serial" onclick="setLinkMode('serial')">USB 串口</button>
+      </span>
+      <button id="btn-wifi-off" title="将板卡切换为纯串口模式（关闭板端 Wi-Fi 并重启，开机 0.5s 免等待）" onclick="toggleBoardWifiMode()" style="font-size:11.5px;padding:3px 9px">板端 Wi-Fi: 开</button>
+      <span id="c-mqtt" class="chip">通道: --</span>
       <span id="c-dev" class="chip">设备: --</span>
       <span id="c-src" class="chip">数据源: --</span>
       <span id="c-mode" class="chip">模式: --</span>
@@ -203,7 +218,6 @@
 
           <div class="btn-row" style="margin-top:12px">
             <span style="font-size:12px;color:var(--muted)">数据源切换：</span>
-            <button id="src-auto" onclick="sendCmd({cmd:'source',value:'auto'})">自动识别 (auto)</button>
             <button id="src-therm" onclick="sendCmd({cmd:'source',value:'thermistor'})">板载多维传感 (主通道)</button>
             <button id="src-rs485" onclick="sendCmd({cmd:'source',value:'rs485'})">RS485 工业总线 (备用)</button>
           </div>
@@ -327,19 +341,42 @@
       </div>
 
       <div id="term-at-bar" class="term-conn">
-        <input id="at-port-in" type="text" placeholder="/dev/ttyUSB0 或 COM12" value="/dev/ttyUSB0">
+        <input id="at-port-in" type="text" list="port-list" placeholder="/dev/ttyUSB0 或 COM8" value="/dev/ttyUSB0">
+        <datalist id="port-list"></datalist>
+        <button title="刷新本机串口列表" onclick="refreshPorts()" style="padding:4px 7px">↻</button>
         <button id="at-conn-btn" class="primary" onclick="toggleAtSerial()">连接</button>
         <label style="display:flex;align-items:center;gap:3px;color:var(--muted);white-space:nowrap;cursor:pointer">
           <input id="at-raw-chk" type="checkbox">原始
         </label>
       </div>
 
+      <details id="netcfg-box" class="netcfg-box">
+        <summary>板卡在线配网（写入 Flash · 免重编烧录）</summary>
+        <div style="font-size:11px;color:var(--muted);margin-top:4px">
+          只改 Wi-Fi 时 Broker IP 可留空（保持原值）或填 <code>auto</code> 自动发现本机。
+        </div>
+        <div class="netcfg-grid">
+          <input id="nc-ssid" type="text" placeholder="2.4GHz Wi-Fi SSID">
+          <input id="nc-psk" type="password" placeholder="Wi-Fi 密码（可空）">
+          <input id="nc-broker" type="text" placeholder="Broker IP（留空 / auto）">
+          <input id="nc-port" type="number" placeholder="端口 1883" value="1883">
+        </div>
+        <div class="netcfg-actions">
+          <button onclick="readNetCfg()">读取当前</button>
+          <button class="primary" onclick="saveNetCfg(true)">写入并重启联网</button>
+          <button onclick="setBoardWifiOff()">切纯串口(关Wi-Fi)</button>
+          <button class="danger" onclick="resetNetCfg()">恢复默认</button>
+        </div>
+      </details>
+
       <div id="term-quick-at" class="term-quick">
         <button onclick="runQuickCmd('AT+SHHELP')">AT+SHHELP</button>
         <button onclick="runQuickCmd('AT+STATUS')">AT+STATUS</button>
         <button onclick="runQuickCmd('AT+READ')">AT+READ</button>
+        <button onclick="runQuickCmd('AT+NET')">AT+NET</button>
+        <button onclick="runQuickCmd('AT+PWR=50')">AT+PWR=50</button>
+        <button onclick="runQuickCmd('AT+TELEM=1')">AT+TELEM=1</button>
         <button onclick="runQuickCmd('AT+SRC=thermistor')">AT+SRC=therm</button>
-        <button onclick="runQuickCmd('AT+SRC=rs485')">AT+SRC=rs485</button>
         <button onclick="runQuickCmd('AT+REBOOT')">AT+REBOOT</button>
       </div>
 
@@ -368,6 +405,7 @@ let lastData = null;
 let eventFilter = 'all';
 let termChannel = 'at';
 let atConnected = false;
+let boardWifiDisabled = false;
 let sliderDragging = false;
 let sliderTimer = null;
 let cmdHistory = [];
@@ -378,6 +416,147 @@ async function sendCmd(obj) {
 }
 async function sendSim(obj) {
   await fetch('/api/sim', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(obj)});
+}
+
+async function refreshPorts() {
+  try {
+    const res = await fetch('/api/ports');
+    const data = await res.json();
+    const dl = document.getElementById('port-list');
+    dl.innerHTML = (data.ports || []).map(p => `<option value="${p.device}">${p.description}</option>`).join('');
+    const inp = document.getElementById('at-port-in');
+    if (data.ports && data.ports.length && (!inp.value || inp.value === '/dev/ttyUSB0')) {
+      const preferred = data.ports.find(p => /ttyUSB|CH340|COM/i.test(p.device + ' ' + p.description)) || data.ports[0];
+      if (!atConnected && preferred) inp.value = preferred.device;
+    }
+    const brk = document.getElementById('nc-broker');
+    if (brk && data.local_ip && data.local_ip !== '127.0.0.1') {
+      brk.placeholder = `留空 / auto / 本机 ${data.local_ip}`;
+    }
+  } catch (err) {}
+}
+
+async function setLinkMode(mode) {
+  const port = document.getElementById('at-port-in').value.trim();
+  const res = await fetch('/api/link', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({mode, port})
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    appendTerm(`[切换失败] ${data.error || '无法切换通道'}`, 'err');
+    const sh = document.getElementById('shell');
+    if (sh.classList.contains('term-collapsed')) toggleTerminal();
+    document.getElementById('at-port-in').focus();
+  } else {
+    const label = mode === 'serial' ? 'USB 串口兜底' : (mode === 'mqtt' ? 'MQTT 局域网' : '自动（MQTT 优先）');
+    appendTerm(`[通道] 已切换至 ${label}（当前生效: ${data.active_link}）`, 'sys');
+  }
+}
+
+async function readNetCfg() {
+  const res = await fetch('/api/netcfg', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({action: 'read'})
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    appendTerm(`[配网读取失败] ${data.error || '请先连接串口'}`, 'err');
+    return;
+  }
+  const c = data.config || {};
+  if (c.ssid) document.getElementById('nc-ssid').value = c.ssid;
+  if (c.broker) document.getElementById('nc-broker').value = c.broker;
+  if (c.port) document.getElementById('nc-port').value = c.port;
+  updateBoardWifiBtn(c.ssid === 'off');
+  appendTerm(`[配网] 当前配置 (${c.src || '--'}): SSID=${c.ssid || '--'} Broker=${c.broker || '--'}:${c.port || 1883}`, 'rx');
+}
+
+function updateBoardWifiBtn(disabled) {
+  boardWifiDisabled = !!disabled;
+  const btn = document.getElementById('btn-wifi-off');
+  if (!btn) return;
+  btn.textContent = boardWifiDisabled ? '板端 Wi-Fi: 关（纯串口）' : '板端 Wi-Fi: 开';
+  btn.classList.toggle('active-pill', boardWifiDisabled);
+}
+
+async function setBoardWifiOff() {
+  const res = await fetch('/api/netcfg', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({action: 'wifi_off', reboot: true})
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    appendTerm(`[切纯串口失败] ${data.error || '请先连接串口'}`, 'err');
+    return;
+  }
+  updateBoardWifiBtn(true);
+  (data.lines || []).forEach(l => appendTerm(l, 'rx'));
+  appendTerm('[配网] 已关闭板端 Wi-Fi 并重启（开机 0.5s 直接进入 2Hz 纯串口模式）', 'sys');
+}
+
+async function toggleBoardWifiMode() {
+  if (!atConnected) {
+    appendTerm('[提示] 切换板端 Wi-Fi 开关需先连接 USB 串口', 'err');
+    const sh = document.getElementById('shell');
+    if (sh.classList.contains('term-collapsed')) toggleTerminal();
+    document.getElementById('at-port-in').focus();
+    return;
+  }
+  if (!boardWifiDisabled) {
+    await setBoardWifiOff();
+  } else {
+    const res = await fetch('/api/netcfg', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({action: 'reset', reboot: true})
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      appendTerm(`[恢复 Wi-Fi 失败] ${data.error || '操作失败'}`, 'err');
+      return;
+    }
+    updateBoardWifiBtn(false);
+    (data.lines || []).forEach(l => appendTerm(l, 'rx'));
+    appendTerm('[配网] 已恢复板端 Wi-Fi 并重启（如需换新热点可在右侧配网区填写）', 'sys');
+  }
+}
+
+async function saveNetCfg(reboot) {
+  const ssid = document.getElementById('nc-ssid').value.trim();
+  const psk = document.getElementById('nc-psk').value;
+  const broker = document.getElementById('nc-broker').value.trim();
+  const port = Number(document.getElementById('nc-port').value || 1883);
+  if (!ssid && !broker) {
+    appendTerm('[配网] 请至少填写 Wi-Fi SSID 或 Broker IP（填 auto 可自动发现）', 'err');
+    return;
+  }
+  const res = await fetch('/api/netcfg', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({action: 'save', ssid, psk, broker, port, reboot: !!reboot})
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    appendTerm(`[配网写入失败] ${data.error || '操作失败'}`, 'err');
+  } else {
+    (data.lines || []).forEach(l => appendTerm(l, 'rx'));
+    if (ssid) updateBoardWifiBtn(ssid === 'off');
+    appendTerm('[配网] 已写入板载 Flash' + (reboot ? ' 并触发重启联网' : ''), 'sys');
+  }
+}
+
+async function resetNetCfg() {
+  const res = await fetch('/api/netcfg', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({action: 'reset', reboot: true})
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    appendTerm(`[恢复默认失败] ${data.error || '请先连接串口'}`, 'err');
+  } else {
+    (data.lines || []).forEach(l => appendTerm(l, 'rx'));
+    appendTerm('[配网] 已清除 Flash 覆盖并重启恢复默认配置', 'sys');
+  }
 }
 
 function switchTab(name) {
@@ -606,16 +785,31 @@ function render(data) {
   const env = s.env_alarms || {};
   const anyEnvAlert = isTherm && (env.light || env.rain || env.sound);
 
+  const lm = s.link_mode || 'auto';
+  const al = s.active_link || (s.mqtt_connected ? 'mqtt' : 'offline');
+  document.getElementById('lm-auto').classList.toggle('active-pill', lm === 'auto');
+  document.getElementById('lm-mqtt').classList.toggle('active-pill', lm === 'mqtt');
+  document.getElementById('lm-serial').classList.toggle('active-pill', lm === 'serial');
+
   const cm = document.getElementById('c-mqtt');
-  cm.textContent = s.mqtt_connected ? 'MQTT: 已连接' : 'MQTT: 未连接';
-  cm.className = 'chip ' + (s.mqtt_connected ? 'ok' : 'err');
+  const atInfo = s.at_serial || {};
+  if (al === 'serial') {
+    cm.textContent = `通道: USB 串口 (${atInfo.port || '--'})`;
+    cm.className = 'chip cool';
+  } else if (al === 'mqtt') {
+    cm.textContent = '通道: MQTT 已连接';
+    cm.className = 'chip ok';
+  } else {
+    cm.textContent = lm === 'serial' ? '通道: USB 串口未连' : '通道: 未连接';
+    cm.className = 'chip err';
+  }
 
   const cd = document.getElementById('c-dev');
   cd.textContent = `${s.device} · ${s.online ? '在线' : '离线'}`;
   cd.className = 'chip ' + (s.online ? 'ok' : 'warn');
 
   const cs = document.getElementById('c-src');
-  cs.textContent = isTherm ? `数据源: 板载多维 (${s.source_policy})` : `数据源: RS485 (${s.source_policy})`;
+  cs.textContent = isTherm ? '数据源: 板载多维' : '数据源: RS485';
   cs.className = 'chip ' + (isTherm ? 'cool' : 'ok');
 
   document.getElementById('c-mode').textContent = `模式: ${s.mode}`;
@@ -691,9 +885,8 @@ function render(data) {
   document.getElementById('v-sta').textContent = s.points['状态'] !== null ? s.points['状态'] : '--';
   document.getElementById('v-brk-mini').textContent = s.broker;
 
-  document.getElementById('src-auto').classList.toggle('active-pill', s.source_policy === 'auto');
-  document.getElementById('src-therm').classList.toggle('active-pill', s.source_policy === 'thermistor');
-  document.getElementById('src-rs485').classList.toggle('active-pill', s.source_policy === 'rs485');
+  document.getElementById('src-therm').classList.toggle('active-pill', isTherm);
+  document.getElementById('src-rs485').classList.toggle('active-pill', !isTherm);
 
   // Tab 2 control law + metrics
   document.getElementById('curve-pwr-now').textContent = pwr + '%';
@@ -728,13 +921,19 @@ function render(data) {
 
   // Tab 4 hint
   const simHint = document.getElementById('sim-hint');
-  simHint.textContent = isTherm ? '当前为板载传感模式（需切回 RS485 生效）' : 'RS485 / SIL 仿真就绪';
-  simHint.className = 'chip ' + (isTherm ? 'warn' : 'ok');
+  if (!s.mqtt_connected) {
+    simHint.textContent = '纯串口模式：SIL 注入需 MQTT，审计流正常';
+    simHint.className = 'chip warn';
+  } else {
+    simHint.textContent = isTherm ? '当前为板载传感模式（需切回 RS485 生效）' : 'RS485 / SIL 仿真就绪';
+    simHint.className = 'chip ' + (isTherm ? 'warn' : 'ok');
+  }
 
   drawCharts(data.history || [], s);
   renderEvents(data.events || []);
 }
 
+refreshPorts();
 const es = new EventSource('/events');
 es.addEventListener('state', e => render(JSON.parse(e.data)));
 </script>

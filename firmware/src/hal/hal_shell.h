@@ -17,6 +17,12 @@ typedef struct {
     int (*reset_lockout)(void);
     int (*set_therm_cal)(uint16_t adc_low, uint16_t temp_low_x10,
                          uint16_t adc_high, uint16_t temp_high_x10);
+    int (*set_power)(int pct);
+    int (*set_telem)(int enable);
+    int (*get_net_cfg)(char *buf, int buf_len);
+    int (*set_wifi_cfg)(const char *ssid, const char *psk);
+    int (*set_mqtt_cfg)(const char *ip, uint16_t port);
+    int (*reset_net_cfg)(void);
 } HalShellCallbacks;
 
 /* 初始化轻量命令行交互接口（Hi3861 注册 UART0 AT 命令表；POSIX 为空桩）。返回 0 成功。 */

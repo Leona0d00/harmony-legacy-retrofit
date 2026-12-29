@@ -17,7 +17,7 @@
 static HalShellCallbacks g_cbs;
 static int g_shellReady = 0;
 
-/* 去除 AT 参数两端的双引号（若有），兼容 AT+SRC=thermistor 与 AT+SRC="thermistor"。 */
+/* 去除 AT 参数两端的双引号（若有），兼容带引号与不带引号两种输入。 */
 static void StripQuotes(const char *src, char *dst, size_t dst_len)
 {
     size_t len;
@@ -38,7 +38,7 @@ static void StripQuotes(const char *src, char *dst, size_t dst_len)
     dst[len] = '\0';
 }
 
-/* 处理 AT+HELP：打印本项目内置的轻量串口命令列表。 */
+/* 处理 AT+SHHELP：分段打印本项目内置串口命令，避免单次 hi_at_printf 超过 256B 缓冲区。 */
 static hi_u32 CmdHelp(hi_s32 argc, const hi_char **argv)
 {
     (void)argc;
@@ -46,9 +46,15 @@ static hi_u32 CmdHelp(hi_s32 argc, const hi_char **argv)
     hi_at_printf("\r\n=== Harmony Legacy Retrofit AT Shell ===\r\n");
     hi_at_printf("  AT+SHHELP                      : show commands\r\n");
     hi_at_printf("  AT+STATUS                      : show node/source/mode/state\r\n");
-    hi_at_printf("  AT+READ                        : read thermistor ADC5 & IO7\r\n");
+    hi_at_printf("  AT+READ                        : read 5-sensor array\r\n");
     hi_at_printf("  AT+SRC=<auto|rs485|thermistor> : switch sensor data source\r\n");
     hi_at_printf("  AT+MODE=<readonly|auto|prop|manual|reset> : set mode\r\n");
+    hi_at_printf("  AT+PWR=<0..100>                : manual set fan power %%\r\n");
+    hi_at_printf("  AT+TELEM=<0|1>                 : toggle UART0 @TELEM stream\r\n");
+    hi_at_printf("  AT+NET                         : show Wi-Fi & MQTT config\r\n");
+    hi_at_printf("  AT+WIFI=<ssid>[,<psk>]         : save Wi-Fi to flash\r\n");
+    hi_at_printf("  AT+MQTT=<ip|auto>[,<port>]     : save MQTT broker to flash\r\n");
+    hi_at_printf("  AT+NETRST                      : reset flash net config\r\n");
     hi_at_printf("  AT+CAL=<adcL,tL_x10,adcH,tH_x10> : set thermistor 2-pt cal\r\n");
     hi_at_printf("  AT+REBOOT                      : software reboot board\r\nOK\r\n");
     return HI_ERR_SUCCESS;
@@ -69,7 +75,7 @@ static hi_u32 CmdStatus(hi_s32 argc, const hi_char **argv)
     return HI_ERR_SUCCESS;
 }
 
-/* 处理 AT+READ / AT+READ?：即时采集一次本地热敏传感器并回显。 */
+/* 处理 AT+READ / AT+READ?：即时采样一次本地 5 路传感器并回显。 */
 static hi_u32 CmdRead(hi_s32 argc, const hi_char **argv)
 {
     char buf[160];
@@ -126,6 +132,117 @@ static hi_u32 CmdMode(hi_s32 argc, const hi_char **argv)
     return HI_ERR_SUCCESS;
 }
 
+/* 处理 AT+PWR=<0..100>：切入手动模式并设置执行器功率。 */
+static hi_u32 CmdPower(hi_s32 argc, const hi_char **argv)
+{
+    int pct;
+    if (!g_shellReady || g_cbs.set_power == NULL || argc < 1 || argv == NULL || argv[0] == NULL) {
+        hi_at_printf("ERROR: usage AT+PWR=<0..100>\r\n");
+        return HI_ERR_FAILURE;
+    }
+    pct = atoi(argv[0]);
+    if (pct < 0 || pct > 100 || g_cbs.set_power(pct) != 0) {
+        hi_at_printf("ERROR: power out of range 0..100\r\n");
+        return HI_ERR_FAILURE;
+    }
+    hi_at_printf("+PWR:%d\r\nOK\r\n", pct);
+    return HI_ERR_SUCCESS;
+}
+
+/* 处理 AT+TELEM=<0|1>：开关 UART0 @TELEM 遥测镜像流。 */
+static hi_u32 CmdTelem(hi_s32 argc, const hi_char **argv)
+{
+    int en;
+    if (!g_shellReady || g_cbs.set_telem == NULL || argc < 1 || argv == NULL || argv[0] == NULL) {
+        hi_at_printf("ERROR: usage AT+TELEM=<0|1>\r\n");
+        return HI_ERR_FAILURE;
+    }
+    en = atoi(argv[0]) ? 1 : 0;
+    if (g_cbs.set_telem(en) != 0) {
+        hi_at_printf("ERROR\r\n");
+        return HI_ERR_FAILURE;
+    }
+    hi_at_printf("+TELEM:%d\r\nOK\r\n", en);
+    return HI_ERR_SUCCESS;
+}
+
+/* 处理 AT+NET / AT+NET?：输出当前联网配置摘要（密码脱敏）。 */
+static hi_u32 CmdNet(hi_s32 argc, const hi_char **argv)
+{
+    char buf[192];
+    (void)argc;
+    (void)argv;
+    if (!g_shellReady || g_cbs.get_net_cfg == NULL ||
+        g_cbs.get_net_cfg(buf, (int)sizeof(buf)) != 0) {
+        hi_at_printf("ERROR\r\n");
+        return HI_ERR_FAILURE;
+    }
+    hi_at_printf("+NET:%s\r\nOK\r\n", buf);
+    return HI_ERR_SUCCESS;
+}
+
+/* 处理 AT+WIFI=<ssid>[,<psk>]：持久化写入 Wi-Fi 配置到板载 Flash。 */
+static hi_u32 CmdWifi(hi_s32 argc, const hi_char **argv)
+{
+    char ssid[64];
+    char psk[64];
+    if (!g_shellReady || g_cbs.set_wifi_cfg == NULL ||
+        argc < 1 || argv == NULL || argv[0] == NULL) {
+        hi_at_printf("ERROR: usage AT+WIFI=<ssid>[,<psk>]\r\n");
+        return HI_ERR_FAILURE;
+    }
+    StripQuotes(argv[0], ssid, sizeof(ssid));
+    psk[0] = '\0';
+    if (argc >= 2 && argv[1] != NULL) {
+        StripQuotes(argv[1], psk, sizeof(psk));
+    }
+    if (g_cbs.set_wifi_cfg(ssid, psk) != 0) {
+        hi_at_printf("ERROR: save wifi failed\r\n");
+        return HI_ERR_FAILURE;
+    }
+    hi_at_printf("+WIFI:saved (run AT+REBOOT to apply)\r\nOK\r\n");
+    return HI_ERR_SUCCESS;
+}
+
+/* 处理 AT+MQTT=<ip|auto>[,<port>]：持久化写入 MQTT Broker 配置到板载 Flash。 */
+static hi_u32 CmdMqtt(hi_s32 argc, const hi_char **argv)
+{
+    char ip[64];
+    int port = APP_MQTT_BROKER_PORT;
+    if (!g_shellReady || g_cbs.set_mqtt_cfg == NULL ||
+        argc < 1 || argv == NULL || argv[0] == NULL) {
+        hi_at_printf("ERROR: usage AT+MQTT=<ip|auto>[,<port>]\r\n");
+        return HI_ERR_FAILURE;
+    }
+    StripQuotes(argv[0], ip, sizeof(ip));
+    if (argc >= 2 && argv[1] != NULL) {
+        port = atoi(argv[1]);
+        if (port <= 0 || port > 65535) {
+            hi_at_printf("ERROR: invalid port\r\n");
+            return HI_ERR_FAILURE;
+        }
+    }
+    if (g_cbs.set_mqtt_cfg(ip, (uint16_t)port) != 0) {
+        hi_at_printf("ERROR: save mqtt failed\r\n");
+        return HI_ERR_FAILURE;
+    }
+    hi_at_printf("+MQTT:saved (run AT+REBOOT to apply)\r\nOK\r\n");
+    return HI_ERR_SUCCESS;
+}
+
+/* 处理 AT+NETRST：清除 Flash 联网配置覆盖，恢复为编译期默认值。 */
+static hi_u32 CmdNetReset(hi_s32 argc, const hi_char **argv)
+{
+    (void)argc;
+    (void)argv;
+    if (!g_shellReady || g_cbs.reset_net_cfg == NULL || g_cbs.reset_net_cfg() != 0) {
+        hi_at_printf("ERROR\r\n");
+        return HI_ERR_FAILURE;
+    }
+    hi_at_printf("+NETRST:default (run AT+REBOOT to apply)\r\nOK\r\n");
+    return HI_ERR_SUCCESS;
+}
+
 /* 处理 AT+CAL=<adc_low>,<temp_low_x10>,<adc_high>,<temp_high_x10>：在线校准热敏两点参数。 */
 static hi_u32 CmdCal(hi_s32 argc, const hi_char **argv)
 {
@@ -158,15 +275,21 @@ static hi_u32 CmdReboot(hi_s32 argc, const hi_char **argv)
     return HI_ERR_SUCCESS;
 }
 
-/* SDK 要求注册给 hi_at_register_cmd 的命令表必须为常量数组。 */
+/* SDK 要求注册给 hi_at_register_cmd 的命令表必须为常量数组，且回调函数指针唯一。 */
 static const at_cmd_func g_retrofitAtTbl[] = {
-    {"+SHHELP", 7, HI_NULL, CmdHelp,   HI_NULL, CmdHelp},
-    {"+STATUS", 7, HI_NULL, CmdStatus, HI_NULL, CmdStatus},
-    {"+READ",   5, HI_NULL, CmdRead,   HI_NULL, CmdRead},
-    {"+SRC",    4, HI_NULL, HI_NULL,   CmdSrc,  HI_NULL},
-    {"+MODE",   5, HI_NULL, HI_NULL,   CmdMode, HI_NULL},
-    {"+CAL",    4, HI_NULL, HI_NULL,   CmdCal,  HI_NULL},
-    {"+REBOOT", 7, HI_NULL, HI_NULL,   HI_NULL, CmdReboot},
+    {"+SHHELP", 7, HI_NULL, CmdHelp,     HI_NULL, CmdHelp},
+    {"+STATUS", 7, HI_NULL, CmdStatus,   HI_NULL, CmdStatus},
+    {"+READ",   5, HI_NULL, CmdRead,     HI_NULL, CmdRead},
+    {"+SRC",    4, HI_NULL, HI_NULL,     CmdSrc,  HI_NULL},
+    {"+MODE",   5, HI_NULL, HI_NULL,     CmdMode, HI_NULL},
+    {"+PWR",    4, HI_NULL, HI_NULL,     CmdPower, HI_NULL},
+    {"+TELEM",  6, HI_NULL, HI_NULL,     CmdTelem, HI_NULL},
+    {"+NET",    4, HI_NULL, CmdNet,      HI_NULL, CmdNet},
+    {"+WIFI",   5, HI_NULL, HI_NULL,     CmdWifi, HI_NULL},
+    {"+MQTT",   5, HI_NULL, HI_NULL,     CmdMqtt, HI_NULL},
+    {"+NETRST", 7, HI_NULL, HI_NULL,     HI_NULL, CmdNetReset},
+    {"+CAL",    4, HI_NULL, HI_NULL,     CmdCal,  HI_NULL},
+    {"+REBOOT", 7, HI_NULL, HI_NULL,     HI_NULL, CmdReboot},
 };
 
 int HalShell_Init(const HalShellCallbacks *cbs)

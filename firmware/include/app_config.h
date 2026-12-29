@@ -129,4 +129,19 @@
 #define APP_AT_SHELL_ENABLE     1
 #endif
 
+/* 局域网 UDP 自动发现看板主机（MQTT Broker）端口 */
+#ifndef APP_DISCOVER_UDP_PORT
+#define APP_DISCOVER_UDP_PORT   18830
+#endif
+
+/* UART0 串口遥测镜像默认开关：默认 0，由看板串口模式经 AT+TELEM=1 按需开启 */
+#ifndef APP_SERIAL_TELEM_DEFAULT
+#define APP_SERIAL_TELEM_DEFAULT 0
+#endif
+
+/* 串口直连模式下的本地传感高频刷新周期（毫秒，默认 500ms = 2Hz） */
+#ifndef APP_SERIAL_POLL_MS
+#define APP_SERIAL_POLL_MS       500
+#endif
+
 #endif

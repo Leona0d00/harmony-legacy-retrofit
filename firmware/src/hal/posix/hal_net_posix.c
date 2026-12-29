@@ -194,6 +194,55 @@ static int MqttConnect(void)
     return 0;
 }
 
+int HalNet_LoadNetConfig(char *broker_ip, int ip_len, uint16_t *broker_port)
+{
+    (void)broker_ip;
+    (void)ip_len;
+    (void)broker_port;
+    return 0;
+}
+
+int HalNet_SaveWifiConfig(const char *ssid, const char *psk)
+{
+    (void)ssid;
+    (void)psk;
+    return -1;
+}
+
+int HalNet_SaveMqttConfig(const char *broker_ip, uint16_t broker_port)
+{
+    (void)broker_ip;
+    (void)broker_port;
+    return -1;
+}
+
+int HalNet_ResetNetConfig(void)
+{
+    return -1;
+}
+
+int HalNet_FormatNetConfig(char *buf, int buf_len)
+{
+    if (buf == NULL || buf_len <= 0) {
+        return -1;
+    }
+    (void)snprintf(buf, (size_t)buf_len,
+                   "ssid=posix,psk=***,broker=%s:%u,src=cli",
+                   (g_cfg.broker_ip != NULL) ? g_cfg.broker_ip : "127.0.0.1",
+                   (unsigned int)g_cfg.broker_port);
+    return 0;
+}
+
+int HalNet_DiscoverBroker(char *out_ip, int ip_len,
+                          uint16_t *out_port, uint32_t timeout_ms)
+{
+    (void)out_ip;
+    (void)ip_len;
+    (void)out_port;
+    (void)timeout_ms;
+    return -1;
+}
+
 int HalNet_ConnectWifi(void)
 {
     printf("[project] posix network ready (host=linux)\n");

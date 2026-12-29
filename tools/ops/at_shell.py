@@ -28,6 +28,7 @@ NOISE_PREFIXES = (
     "Server shut down successfully",
     "Failed to connect to the server",
     "+NOTICE:",
+    "@TELEM:",
 )
 
 
